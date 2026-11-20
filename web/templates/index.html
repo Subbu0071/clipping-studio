@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="clipping-studio-version" content="{{ app_version }}">
   <title>Clipping Studio</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css', v=app_version) }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='reframe.css', v=app_version) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css', v=app_version) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/reframe.css', v=app_version) }}">
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -47,6 +47,6 @@
       <section class="diagnostic-panel" id="diagnostic-panel" aria-live="polite"><span>API <b data-diagnostic="health">checking</b></span><span>Submission <b data-diagnostic="submit">idle</b></span><span>Job <b data-diagnostic="job">none</b></span><span>Last error <b data-diagnostic="error">none</b></span></section>
     </main>
   </div>
-  <script src="{{ url_for('static', filename='app.js', v=app_version) }}"></script>
+  <script src="{{ url_for('static', filename='js/app.js', v=app_version) }}"></script>
 </body>
 </html>

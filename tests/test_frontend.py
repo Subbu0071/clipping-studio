@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 
 from app import create_app, APP_VERSION
 
@@ -12,7 +13,7 @@ class FrontendSmokeTests(unittest.TestCase):
             self.assertIn(f'id="{element_id}"', html)
         self.assertIn(f'data-ui-version="{APP_VERSION}"', html)
         self.assertIn(f'v={APP_VERSION}', html)
-        script = open("static/app.js", encoding="utf-8").read()
+        script = (Path(__file__).resolve().parents[1] / "web" / "static" / "js" / "app.js").read_text(encoding="utf-8")
         self.assertIn("verifyMarkup", script)
         self.assertIn("missing", script)
         self.assertIn("framing_mode", script)
@@ -22,9 +23,8 @@ class FrontendSmokeTests(unittest.TestCase):
         app = create_app({"TESTING": True})
         client = app.test_client()
         self.assertEqual(client.get("/api/health").get_json()["version"], APP_VERSION)
-        self.assertEqual(client.get("/static/app.js", query_string={"v": APP_VERSION}).status_code, 200)
-        self.assertEqual(client.get("/static/styles.css", query_string={"v": APP_VERSION}).status_code, 200)
-        self.assertEqual(client.get("/static/reframe.css", query_string={"v": APP_VERSION}).status_code, 200)
+        for asset in ("/static/js/app.js", "/static/css/styles.css", "/static/css/reframe.css", "/static/app.js", "/static/styles.css", "/static/reframe.css"):
+            self.assertEqual(client.get(asset, query_string={"v": APP_VERSION}).status_code, 200)
 
 
 if __name__ == "__main__":

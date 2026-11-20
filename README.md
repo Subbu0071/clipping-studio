@@ -203,3 +203,52 @@ python -m pip install opencv-python
 ```
 
 The module then uses OpenCV's bundled `haarcascade_frontalface_default.xml`; it does not download a model, upload media, require a GPU, or modify PATH. Haar detection is a lightweight face-position signal, not identity recognition or active-speaker detection. Review generated crops before publishing, especially for profiles, multiple people, fast cuts, rotation metadata, or footage without visible faces.
+
+## Phase 8.1.1 project structure
+
+The project now uses packages for implementation while retaining the original root commands as compatibility shims:
+
+```text
+app.py                         Flask compatibility entry point
+app/                           Flask application factory and routes
+core/                          clipping, batch, detection, semantic, reframe logic
+services/                      import and subtitle services
+storage/                       atomic JSON job storage
+web/templates/                Flask templates
+web/static/css/               dashboard styles
+web/static/js/                dashboard JavaScript
+scripts/start_clipping_studio.ps1
+                                actual Windows launcher
+tests/                         regression suite
+input/                         managed original videos (local only)
+output/                        clips, job media, and JSON project metadata (local only)
+models/                        Whisper model files (local only)
+tools/                         local whisper.cpp bundle (local only)
+```
+
+`app.py`, `clip_video.py`, `batch_clips.py`, `detect_highlights.py`, `import_video.py`, and `subtitles.py` remain supported direct entry points. Internal code imports package paths such as `core.clip_video`, `services.subtitles`, and `storage.job_storage`. The Flask app resolves the project root from `app/__init__.py`, never from the current working directory, so launchers and tests consistently find `input`, `output`, `models`, and `tools`.
+
+The dashboard serves current assets from `/static/css/...` and `/static/js/...`; legacy `/static/styles.css`, `/static/reframe.css`, and `/static/app.js` remain available for cached/bookmarked clients. Start from the project root with either command:
+
+```powershell
+.\start_clipping_studio.ps1
+# or
+.\start_clipping_studio.bat
+```
+
+### Old-to-new source mapping
+
+| Previous path | Current implementation path |
+| --- | --- |
+| `clip_video.py` | `core/clip_video.py` |
+| `batch_clips.py` | `core/batch_clips.py` |
+| `detect_highlights.py` | `core/detect_highlights.py` |
+| `semantic_highlights.py` | `core/semantic_highlights.py` |
+| `smart_reframe.py` | `core/smart_reframe.py` |
+| `import_video.py` | `services/import_video.py` |
+| `subtitles.py` | `services/subtitles.py` |
+| `job_storage.py` | `storage/job_storage.py` |
+| `templates/`, `static/` | `web/templates/`, `web/static/` |
+| `start_clipping_studio.ps1` | `scripts/start_clipping_studio.ps1` |
+
+Before this refactor, a source-only recovery checkpoint was written to `backups/phase8.1.1-20261120-124926` and a local Git baseline commit was created. Runtime media, model binaries, tools, logs, and staging data are ignored by Git. To roll back code only, first stop this Studio instance, then use `git log` and `git restore` or `git reset` intentionally; do not restore or delete `input/`, `output/`, `models/`, or `tools/`. Back up `input/`, `output/projects/`, and `output/web_jobs/` together before moving the workspace to another computer.
