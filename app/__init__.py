@@ -24,6 +24,7 @@ from core.batch_clips import run_batch
 from services.subtitles import write_srt, write_ass, write_vtt, burn_subtitles, transcript_captions, validate_style
 from storage.job_storage import JobStore, SCHEMA_VERSION
 from core.smart_reframe import analyze_reframe
+from core.layouts import analyze_layout, validate_layout_mode
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -190,10 +191,15 @@ class JobManager:
             if detection.get("transcript"):
                 (job_dir / "transcript.json").write_text(json.dumps(detection["transcript"], indent=2) + "\n", encoding="utf-8")
             framing_mode = source.get("framing_mode", "center")
+            layout_mode = source.get("layout_mode", "solo_focus")
             if framing_mode == "smart":
                 self._update(job_id, stage="Planning visual reframing", progress=48)
                 for entry in manifest:
                     entry["framing"] = analyze_reframe(imported, entry["start"], entry["duration"])
+            if layout_mode != "solo_focus":
+                self._update(job_id, stage="Planning composition layout", progress=50)
+                for entry in manifest:
+                    entry["layout"] = analyze_layout(imported, entry["start"], entry["duration"], layout_mode)
             manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
             self._update(job_id, stage=f"Exporting {len(manifest)} clips", progress=55, detection={key: value for key, value in detection.items() if key != "transcript"})
             results = run_batch(imported, manifest_path, clips_dir)
@@ -226,6 +232,10 @@ class JobManager:
                     "face_track_count": int((entry.get("framing") or {}).get("face_track_count", 0)),
                     "subject_switches": int((entry.get("framing") or {}).get("subject_switches", 0)),
                     "active_speaker_evidence": (entry.get("framing") or {}).get("active_speaker_evidence"),
+                    "layout_mode": (entry.get("layout") or {}).get("mode", "solo_focus"),
+                    "layout_requested": (entry.get("layout") or {}).get("requested_mode", "solo_focus"),
+                    "layout_fallback": bool((entry.get("layout") or {}).get("fallback", False)),
+                    "layout_reason": (entry.get("layout") or {}).get("reason"),
                 }
                 if transcript:
                     caption_dir.mkdir(exist_ok=True)
@@ -359,10 +369,11 @@ def create_app(test_config=None):
             mode = (request.form.get("mode") or "basic").strip().lower()
             captions_enabled = (request.form.get("captions_enabled") or "").strip().lower() in {"1", "true", "on", "yes"}
             framing_mode = (request.form.get("framing_mode") or "center").strip().lower()
+            layout_mode = validate_layout_mode(request.form.get("layout_mode") or "solo_focus")
             if max_clips < 1 or min_duration <= 0 or max_duration < min_duration or mode not in {"basic", "smart"} or framing_mode not in {"center", "smart"}:
                 raise ValueError
-        except ValueError:
-            return jsonify({"error": "Invalid clip count or duration controls"}), 400
+        except (ValueError, ClipError) as exc:
+            return jsonify({"error": str(exc) if isinstance(exc, ClipError) else "Invalid clip count or duration controls"}), 400
         if upload:
             filename = secure_filename(upload.filename or "")
             if not filename or Path(filename).suffix.lower() not in VIDEO_EXTENSIONS:
@@ -380,7 +391,7 @@ def create_app(test_config=None):
             source = {"kind": "existing", "video_id": existing_id, "filename": existing.name}
         else:
             source = {"kind": "url", "url": url}
-        source.update({"max_clips": max_clips, "min_duration": min_duration, "max_duration": max_duration, "mode": mode, "captions_enabled": captions_enabled, "framing_mode": framing_mode})
+        source.update({"max_clips": max_clips, "min_duration": min_duration, "max_duration": max_duration, "mode": mode, "captions_enabled": captions_enabled, "framing_mode": framing_mode, "layout_mode": layout_mode})
         try:
             job = app.job_manager.submit(source)
         except Exception:
@@ -418,7 +429,7 @@ def create_app(test_config=None):
                       "max_clips": int(previous.get("max_clips", 5)), "min_duration": float(previous.get("min_duration", 3)),
                       "max_duration": float(previous.get("max_duration", 8)), "mode": previous.get("mode", "basic"),
                       "captions_enabled": bool(previous.get("captions_enabled")),
-                      "framing_mode": previous.get("framing_mode", "center"), "retry_of": job_id}
+                      "framing_mode": previous.get("framing_mode", "center"), "layout_mode": previous.get("layout_mode", "solo_focus"), "retry_of": job_id}
             job = app.job_manager.submit(source)
             return jsonify({"job": public_job(job)}), 202
         except (ClipError, OSError, ValueError, TypeError) as exc:
@@ -457,6 +468,9 @@ def create_app(test_config=None):
                 entry["duration"] = round(min(end, duration) - start, 3)
                 if (snapshot.get("source") or {}).get("framing_mode") == "smart":
                     entry["framing"] = analyze_reframe(source_path, entry["start"], entry["duration"])
+                layout_mode = (snapshot.get("source") or {}).get("layout_mode", "solo_focus")
+                if layout_mode != "solo_focus":
+                    entry["layout"] = analyze_layout(source_path, entry["start"], entry["duration"], layout_mode)
                 edited_manifest.append(entry)
             edited_dir = safe_child(job_dir, f"clips-edited-{uuid.uuid4().hex}")
             edited_manifest_path = safe_child(job_dir, f"manifest-edited-{uuid.uuid4().hex}.json")
@@ -469,7 +483,8 @@ def create_app(test_config=None):
             for index, entry in enumerate(edited_manifest):
                 clip_path = safe_child(edited_dir, entry["filename"])
                 framing = entry.get("framing") or {}
-                clips.append({**entry, **metadata_summary(clip_path), "media_url": f"/media/{job_id}/{edited_dir.name}/{entry['filename']}", "framing_mode": framing.get("mode", "center_crop"), "framing_fallback": bool(framing.get("fallback", False)), "framing_reason": framing.get("reason"), "face_detected": bool(framing.get("face_detected", False)), "tracking_applied": bool(framing.get("tracking_applied", False)), "center_fallback": bool(framing.get("center_fallback", False)), "face_samples": int(framing.get("face_samples", 0)), "face_detections": int(framing.get("face_detections", 0)), "face_track_count": int(framing.get("face_track_count", 0)), "subject_switches": int(framing.get("subject_switches", 0)), "active_speaker_evidence": framing.get("active_speaker_evidence")})
+                layout = entry.get("layout") or {}
+                clips.append({**entry, **metadata_summary(clip_path), "media_url": f"/media/{job_id}/{edited_dir.name}/{entry['filename']}", "framing_mode": framing.get("mode", "center_crop"), "framing_fallback": bool(framing.get("fallback", False)), "framing_reason": framing.get("reason"), "face_detected": bool(framing.get("face_detected", False)), "tracking_applied": bool(framing.get("tracking_applied", False)), "center_fallback": bool(framing.get("center_fallback", False)), "face_samples": int(framing.get("face_samples", 0)), "face_detections": int(framing.get("face_detections", 0)), "face_track_count": int(framing.get("face_track_count", 0)), "subject_switches": int(framing.get("subject_switches", 0)), "active_speaker_evidence": framing.get("active_speaker_evidence"), "layout_mode": layout.get("mode", "solo_focus"), "layout_requested": layout.get("requested_mode", "solo_focus"), "layout_fallback": bool(layout.get("fallback", False)), "layout_reason": layout.get("reason")})
             records = list(snapshot.get("export_records") or [])
             records.append({"kind": "boundary-edit", "created_at": utc_now(), "directory": edited_dir.name, "filenames": [entry["filename"] for entry in edited_manifest]})
             app.job_manager._update(job_id, export_records=records)

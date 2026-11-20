@@ -41,6 +41,9 @@ class BatchManifestTests(unittest.TestCase):
     def test_invalid_framing_metadata_is_rejected(self):
         self.assertInvalid([{"start": 0, "duration": 2, "filename": "clip.mp4", "framing": "smart"}])
 
+    def test_invalid_layout_metadata_is_rejected(self):
+        self.assertInvalid([{"start": 0, "duration": 2, "filename": "clip.mp4", "layout": "dual_stacked"}])
+
     def test_output_directory_cannot_target_the_source(self):
         with self.assertRaises(ClipError):
             manifest = [{"start": 0, "duration": 2, "filename": "sample.mp4"}]

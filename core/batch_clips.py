@@ -90,7 +90,10 @@ def validate_manifest(manifest, input_path, input_duration, output_dir=None):
         framing = entry.get("framing")
         if framing is not None and not isinstance(framing, dict):
             raise ClipError(f"Manifest entry {index}: framing must be an object when provided")
-        validated.append({"start": start, "duration": duration, "filename": filename, "title": title, "framing": framing})
+        layout = entry.get("layout")
+        if layout is not None and not isinstance(layout, dict):
+            raise ClipError(f"Manifest entry {index}: layout must be an object when provided")
+        validated.append({"start": start, "duration": duration, "filename": filename, "title": title, "framing": framing, "layout": layout})
     return validated
 
 
@@ -115,6 +118,7 @@ def run_batch(input_path, manifest_path, output_dir):
                     duration=entry["duration"],
                     output=output_path,
                     framing_plan=entry.get("framing"),
+                    layout_plan=entry.get("layout"),
                 )
             )
             verify_output(output_path, entry["duration"])

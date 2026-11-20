@@ -12,7 +12,7 @@ class FrontendSmokeTests(unittest.TestCase):
     def test_template_and_script_share_required_initialization_elements(self):
         app = create_app({"TESTING": True})
         html = app.test_client().get("/").get_data(as_text=True)
-        required = ["app-shell", "page-title", "job-form", "job-status", "gallery", "stat-projects", "setting-version", "framing-control-template", "framing-mode"]
+        required = ["app-shell", "page-title", "job-form", "job-status", "gallery", "stat-projects", "setting-version", "framing-control-template", "framing-mode", "layout-control-template", "layout-mode"]
         for element_id in required:
             self.assertIn(f'id="{element_id}"', html)
         self.assertIn(f'data-ui-version="{APP_VERSION}"', html)
@@ -26,9 +26,11 @@ class FrontendSmokeTests(unittest.TestCase):
         self.assertIn("framing_mode", script)
         self.assertIn("active-speaker evidence unavailable", script)
         self.assertIn("ensureFramingControl", script)
+        self.assertIn("ensureLayoutControl", script)
+        self.assertIn("layout_mode", script)
 
     def test_startup_defaults_to_dashboard_and_restores_completed_job_silently(self):
-        self.assertIn('ensureFramingControl(); showView("dashboard"); loadWorkspace();', self.script)
+        self.assertIn('ensureFramingControl(); ensureLayoutControl(); showView("dashboard"); loadWorkspace();', self.script)
         self.assertNotIn('if (location.hash) showView', self.script)
         self.assertIn('if (preferred) await openJob(preferred.id, false);', self.script)
         self.assertIn('function completeJob(job, navigate = true)', self.script)

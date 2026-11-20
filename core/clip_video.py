@@ -97,8 +97,15 @@ def validate_args(args, input_duration):
 def create_clip(args):
     video_filter = center_crop_filter()
     plan = getattr(args, "framing_plan", None)
-    if plan:
-        video_filter = smart_crop_filter(plan)
+    layout = getattr(args, "layout_plan", None)
+    if layout and layout.get("mode") in {"dual_stacked", "side_by_side"} and not layout.get("fallback"):
+        filter_graph = layout_filter(layout)
+    else:
+        if plan:
+            video_filter = smart_crop_filter(plan)
+        if layout and layout.get("mode") == "caption_safe":
+            video_filter = caption_safe_filter(plan)
+        filter_graph = None
     command = [
         "ffmpeg",
         "-hide_banner",
@@ -115,8 +122,8 @@ def create_clip(args):
         "0:v:0",
         "-map",
         "0:a?",
-        "-vf",
-        video_filter,
+        ("-filter_complex" if filter_graph else "-vf"),
+        (filter_graph or video_filter),
         "-c:v",
         "libx264",
         "-pix_fmt",
@@ -127,6 +134,8 @@ def create_clip(args):
         "+faststart",
         str(args.output),
     ]
+    if filter_graph:
+        command[command.index("-map"):command.index("-map") + 2] = ["-map", "[layoutout]"]
     result = run_command(command)
     if result.returncode != 0:
         detail = result.stderr.strip() or "unknown FFmpeg error"
@@ -135,6 +144,43 @@ def create_clip(args):
 
 def center_crop_filter():
     return "crop=ih*9/16:ih:(iw-ih*9/16)/2:0,scale=1080:1920"
+
+
+def caption_safe_filter(plan=None):
+    """Keep a centered portrait crop and reserve the lower caption region."""
+    return smart_crop_filter(plan) if plan else center_crop_filter()
+
+
+def _layout_expression(points, panel, axis):
+    expression = str(int(points[-1][panel][axis]))
+    for left, right in reversed(list(zip(points, points[1:]))):
+        end = float(right["time"])
+        span = end - float(left["time"])
+        if span <= 0:
+            continue
+        start = int(left[panel][axis]); finish = int(right[panel][axis])
+        value = f"{start}+({finish}-{start})*(t-{float(left['time']):.3f})/{span:.3f}"
+        expression = f"if(lt(t,{end:.3f}),{value},{expression})"
+    return expression
+
+
+def layout_filter(plan):
+    """Build a validated two-panel graph with independent aspect-safe crops."""
+    from core.layouts import validate_layout_plan
+    checked = validate_layout_plan(plan)
+    mode = checked["mode"]
+    points = checked["points"]
+    width = checked["source_width"]
+    height = checked["source_height"]
+    panel_w, panel_h = ((810, 720) if mode == "dual_stacked" else (202, 720))
+    ax, ay = _layout_expression(points, "a", "x"), _layout_expression(points, "a", "y")
+    bx, by = _layout_expression(points, "b", "x"), _layout_expression(points, "b", "y")
+    join = "vstack" if mode == "dual_stacked" else "hstack"
+    out_a = "[va]scale=1080:960" if mode == "dual_stacked" else "[va]scale=540:1920"
+    out_b = "[vb]scale=1080:960" if mode == "dual_stacked" else "[vb]scale=540:1920"
+    return (f"[0:v]split=2[sa][sb];[sa]crop={panel_w}:{panel_h}:x='{ax}':y='{ay}',setpts=PTS-STARTPTS[ca];"
+            f"[sb]crop={panel_w}:{panel_h}:x='{bx}':y='{by}',setpts=PTS-STARTPTS[cb];"
+            f"[ca]{out_a}[va];[cb]{out_b}[vb];[va][vb]{join}=inputs=2[layoutout]")
 
 
 def smart_crop_filter(plan):

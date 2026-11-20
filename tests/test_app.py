@@ -74,6 +74,16 @@ class DashboardApiTests(unittest.TestCase):
         self.assertEqual(submitted[0]["video_id"], submitted[1]["video_id"])
         self.assertEqual(submitted[0]["mode"], "smart")
         self.assertEqual(submitted[0]["framing_mode"], "smart")
+        self.assertEqual(submitted[1]["layout_mode"], "solo_focus")
+
+    def test_layout_mode_is_validated_and_persisted_in_submission_settings(self):
+        videos = self.client.get("/api/videos").get_json()["videos"]
+        with mock.patch.object(self.app.job_manager, "submit", return_value={"id": "1", "source": {}}) as submit:
+            response = self.client.post("/api/jobs", data={"existing_id": videos[0]["id"], "layout_mode": "dual_stacked"})
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(submit.call_args.args[0]["layout_mode"], "dual_stacked")
+        bad = self.client.post("/api/jobs", data={"existing_id": videos[0]["id"], "layout_mode": "speaker"})
+        self.assertEqual(bad.status_code, 400)
 
     def test_unknown_existing_video_is_rejected(self):
         response = self.client.post("/api/jobs", data={"existing_id": "0" * 24})

@@ -132,7 +132,7 @@
     else if (state.mode === "existing") { if (!$("#existing-input").value) return showError("Choose an existing video."); body.append("existing_id", $("#existing-input").value); }
     else { const url = $("#url-input").value.trim(); if (!url) return showError("Enter an authorized URL."); body.append("url", url); }
     ["max-clips", "min-duration", "max-duration"].forEach((id) => body.append(id.replace(/-/g, "_"), $("#" + id).value));
-    body.append("mode", $("#detection-mode").value); body.append("framing_mode", $("#framing-mode")?.value || "center"); body.append("captions_enabled", $("#captions-enabled").checked ? "1" : "0");
+    body.append("mode", $("#detection-mode").value); body.append("framing_mode", $("#framing-mode")?.value || "center"); body.append("layout_mode", $("#layout-mode")?.value || "solo_focus"); body.append("captions_enabled", $("#captions-enabled").checked ? "1" : "0");
     $("#generate-button").disabled = true; $("#processing-bar")?.classList.remove("hidden"); diag("submit", "sending");
     try { const { job } = await api("/api/jobs", { method:"POST", body }); pollJob(job.id); }
     catch (error) { $("#generate-button").disabled = false; $("#processing-bar")?.classList.add("hidden"); showError(error.message); }
@@ -171,6 +171,18 @@
     if (note) grid.after(note);
   }
 
+  function ensureLayoutControl() {
+    if ($("#layout-mode")) return;
+    const template = $("#layout-control-template");
+    const grid = $(".form-grid");
+    if (!template || !grid) return;
+    const content = template.content.cloneNode(true);
+    const label = content.querySelector("label");
+    const note = content.querySelector(".layout-help");
+    if (label) grid.append(label);
+    if (note) grid.after(note);
+  }
+
   function init() {
     if (!verifyMarkup()) return;
     $$(".nav-item").forEach((button) => button.addEventListener("click", () => showView(button.dataset.section)));
@@ -179,7 +191,7 @@
     $$(".library-tab").forEach((button) => button.addEventListener("click", () => { $$(".library-tab").forEach((tab) => tab.classList.remove("active")); button.classList.add("active"); $("#library-projects").classList.toggle("hidden", button.dataset.libraryTab !== "projects"); $("#library-videos").classList.toggle("hidden", button.dataset.libraryTab !== "videos"); }));
     $("#job-form").addEventListener("submit", submitJob); $("#export-edits").addEventListener("click", exportEdits); $("#refresh-button").addEventListener("click", () => { stopPolling(); loadWorkspace(); });
     $("#file-input").addEventListener("change", (event) => { if (event.target.files[0]) text("#file-label", event.target.files[0].name); });
-    ensureFramingControl(); showView("dashboard"); loadWorkspace();
+    ensureFramingControl(); ensureLayoutControl(); showView("dashboard"); loadWorkspace();
   }
   init();
 })();
