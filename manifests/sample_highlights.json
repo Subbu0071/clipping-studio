@@ -1,0 +1,14 @@
+[
+  {
+    "start": 1.1,
+    "duration": 4.0,
+    "title": "Highlight 1",
+    "filename": "highlight_01.mp4"
+  },
+  {
+    "start": 6.0,
+    "duration": 4.0,
+    "title": "Highlight 2",
+    "filename": "highlight_02.mp4"
+  }
+]

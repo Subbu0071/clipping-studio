@@ -1,0 +1,537 @@
+"""Local Flask dashboard for the clipping studio."""
+
+import json
+import hashlib
+import hmac
+import math
+import shutil
+import subprocess
+import threading
+import uuid
+import os
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+
+from flask import Flask, jsonify, render_template, request, send_from_directory
+from werkzeug.exceptions import RequestEntityTooLarge
+from werkzeug.utils import secure_filename
+
+from clip_video import ClipError, media_duration, probe_media
+from detect_highlights import detect_for_mode
+from import_video import import_local, download_url, validate_video
+from batch_clips import run_batch
+from subtitles import write_srt, write_ass, write_vtt, burn_subtitles, transcript_captions, validate_style
+from job_storage import JobStore, SCHEMA_VERSION
+from smart_reframe import analyze_reframe
+
+
+ROOT = Path(__file__).resolve().parent
+APP_VERSION = "phase8.1"
+VIDEO_EXTENSIONS = {".avi", ".m4v", ".mkv", ".mov", ".mp4", ".webm"}
+
+
+def utc_now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def safe_child(root, relative):
+    root = root.resolve()
+    candidate = (root / relative).resolve()
+    if candidate != root and root not in candidate.parents:
+        raise ClipError("Unsafe media path")
+    return candidate
+
+
+def metadata_summary(path):
+    metadata = validate_video(path)
+    video = next(stream for stream in metadata["streams"] if stream.get("codec_type") == "video")
+    return {
+        "filename": path.name,
+        "duration": round(media_duration(metadata), 3),
+        "width": video.get("width"),
+        "height": video.get("height"),
+        "has_audio": any(stream.get("codec_type") == "audio" for stream in metadata["streams"]),
+    }
+
+
+def video_identifier(secret, path):
+    return hmac.new(secret.encode("utf-8"), str(path.resolve()).encode("utf-8"), hashlib.sha256).hexdigest()[:24]
+
+
+class JobManager:
+    def __init__(self, app):
+        self.app = app
+        self.jobs = {}
+        self.queue = []
+        self.condition = threading.Condition()
+        self.store = JobStore(app.config["METADATA_DIR"])
+        self._load_saved_jobs()
+        self.thread = threading.Thread(target=self._worker, daemon=True, name="clip-studio-worker")
+        self.thread.start()
+
+    def _load_saved_jobs(self):
+        for job in self.store.load_all():
+            if job.get("status") in {"queued", "running"}:
+                job["status"] = "interrupted"
+                job["stage"] = "Interrupted by application restart"
+                job["error"] = "The application stopped before this job completed; it was not rerun automatically."
+                job["updated_at"] = utc_now()
+                self.store.save(job)
+            self.jobs[job["id"]] = job
+        self._recover_legacy_jobs()
+
+    def _recover_legacy_jobs(self):
+        root = self.app.config["JOB_DIR"].resolve()
+        for job_dir in root.iterdir():
+            if not job_dir.is_dir() or job_dir.name in self.jobs or not re.fullmatch(r"[0-9a-f]{32}", job_dir.name):
+                continue
+            manifest = job_dir / "manifest.json"
+            clips_dir = job_dir / "clips"
+            if not manifest.is_file() or not clips_dir.is_dir():
+                continue
+            try:
+                entries = json.loads(manifest.read_text(encoding="utf-8"))
+                if not isinstance(entries, list) or not entries:
+                    continue
+                clips = []
+                for index, entry in enumerate(entries):
+                    filename = entry.get("filename")
+                    clip_path = safe_child(clips_dir, filename)
+                    if not clip_path.is_file() or clip_path.suffix.lower() != ".mp4":
+                        raise ClipError("Recovered clip is missing")
+                    clip = {**entry, **metadata_summary(clip_path), "media_url": f"/media/{job_dir.name}/clips/{filename}", "thumbnail_url": f"/media/{job_dir.name}/thumbs/{index:02d}.jpg", "caption_available": False, "caption_status": "Caption status unavailable for legacy job"}
+                    vtt = job_dir / "captions" / f"{Path(filename).stem}.vtt"
+                    if vtt.is_file():
+                        clip.update({"caption_available": True, "caption_status": "Captions ready", "caption_url": f"/media/{job_dir.name}/captions/{vtt.name}"})
+                    clips.append(clip)
+                job = {"id": job_dir.name, "status": "complete", "stage": "Recovered from disk", "progress": 100, "source": {"kind": "recovered"}, "created_at": utc_now(), "updated_at": utc_now(), "clips": clips, "error": None, "detection": {"mode": "unknown", "fallback": False, "recovered": True}}
+                self.jobs[job["id"]] = job
+                self.store.save(job)
+            except (OSError, ValueError, TypeError, ClipError, json.JSONDecodeError):
+                continue
+
+    def submit(self, source):
+        job_id = uuid.uuid4().hex
+        job = {
+            "id": job_id,
+            "status": "queued",
+            "stage": "Waiting for the worker",
+            "progress": 0,
+            "source": source,
+            "created_at": utc_now(),
+            "clips": [],
+            "error": None,
+            "updated_at": utc_now(),
+        }
+        with self.condition:
+            self.jobs[job_id] = job
+            self.store.save(job)
+            self.queue.append(job_id)
+            self.condition.notify()
+        return job
+
+    def _update(self, job_id, **changes):
+        with self.condition:
+            self.jobs[job_id].update(changes)
+            self.jobs[job_id]["updated_at"] = utc_now()
+            try:
+                self.store.save(self.jobs[job_id])
+            except ClipError:
+                # Unit fixtures may use short synthetic IDs; real submissions are UUIDs.
+                pass
+
+    def _worker(self):
+        while True:
+            with self.condition:
+                while not self.queue:
+                    self.condition.wait()
+                job_id = self.queue.pop(0)
+            try:
+                self._run(job_id)
+            except Exception as exc:
+                self._update(job_id, status="failed", stage="Processing stopped", error=str(exc), progress=0)
+
+    def _run(self, job_id):
+        job = self.jobs[job_id]
+        source = job["source"]
+        job_dir = self.app.config["JOB_DIR"] / job_id
+        clips_dir = job_dir / "clips"
+        manifest_path = job_dir / "manifest.json"
+        staging_dir = self.app.config["STAGING_DIR"] / job_id
+        job_dir.mkdir(parents=True, exist_ok=False)
+        staging_dir.mkdir(parents=True, exist_ok=False)
+        try:
+            self._update(job_id, status="running", stage="Importing source", progress=10)
+            if source["kind"] == "file":
+                imported = import_local(Path(source["path"]), self.app.config["INPUT_DIR"], reuse_existing=True)
+            elif source["kind"] == "existing":
+                imported = resolve_managed_video(self.app, source["video_id"])
+            elif source["kind"] == "retry_existing":
+                imported = Path(source["path"]).resolve()
+                if self.app.config["INPUT_DIR"].resolve() not in imported.parents or not imported.is_file():
+                    raise ClipError("The managed source for this retry is no longer available")
+                validate_video(imported)
+            else:
+                imported = download_url(source["url"], self.app.config["INPUT_DIR"])
+            source_metadata = metadata_summary(imported)
+            self._update(job_id, stage="Source ready", progress=25, input_path=str(imported), source={**source, **source_metadata})
+
+            self._update(job_id, stage="Finding highlight candidates", progress=35)
+            manifest, detection = detect_for_mode(
+                imported,
+                source["max_clips"],
+                source["min_duration"],
+                source["max_duration"],
+                source.get("mode", "basic"),
+                job_dir / "transcription",
+            )
+            if detection.get("transcript"):
+                (job_dir / "transcript.json").write_text(json.dumps(detection["transcript"], indent=2) + "\n", encoding="utf-8")
+            framing_mode = source.get("framing_mode", "center")
+            if framing_mode == "smart":
+                self._update(job_id, stage="Planning visual reframing", progress=48)
+                for entry in manifest:
+                    entry["framing"] = analyze_reframe(imported, entry["start"], entry["duration"])
+            manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+            self._update(job_id, stage=f"Exporting {len(manifest)} clips", progress=55, detection={key: value for key, value in detection.items() if key != "transcript"})
+            results = run_batch(imported, manifest_path, clips_dir)
+            failures = [message for _, success, message in results if not success]
+            if failures:
+                raise ClipError("; ".join(failures))
+            clips = []
+            transcript = detection.get("transcript")
+            caption_dir = job_dir / "captions"
+            caption_enabled = bool(source.get("captions_enabled"))
+            for index, entry in enumerate(manifest):
+                clip_path = safe_child(clips_dir, entry["filename"])
+                clip_metadata = metadata_summary(clip_path)
+                self._thumbnail(clip_path, job_dir / "thumbs" / f"{index:02d}.jpg")
+                clip_info = {
+                    **entry,
+                    **clip_metadata,
+                    "media_url": f"/media/{job_id}/clips/{entry['filename']}",
+                    "thumbnail_url": f"/media/{job_id}/thumbs/{index:02d}.jpg",
+                    "caption_available": False,
+                    "caption_status": "Captions unavailable",
+                    "framing_mode": (entry.get("framing") or {}).get("mode", "center_crop"),
+                    "framing_fallback": bool((entry.get("framing") or {}).get("fallback", False)),
+                    "framing_reason": (entry.get("framing") or {}).get("reason"),
+                }
+                if transcript:
+                    caption_dir.mkdir(exist_ok=True)
+                    captions = transcript_captions(transcript, entry["start"], entry["start"] + entry["duration"])
+                    vtt = caption_dir / f"{Path(entry['filename']).stem}.vtt"
+                    ass = caption_dir / f"{Path(entry['filename']).stem}.ass"
+                    write_vtt(captions, vtt); write_ass(captions, ass)
+                    clip_info.update({"caption_available": bool(captions), "caption_status": "Captions ready" if captions else "No transcript text in this clip", "caption_url": f"/media/{job_id}/captions/{vtt.name}"})
+                    if caption_enabled and captions:
+                        burned = caption_dir / f"{Path(entry['filename']).stem}-captioned.mp4"
+                        burn_subtitles(clip_path, ass, burned)
+                        clip_info["captioned_media_url"] = f"/media/{job_id}/captions/{burned.name}"
+                        clip_info["display_media_url"] = clip_info["captioned_media_url"]
+                clips.append(clip_info)
+            self._update(job_id, caption_preference=caption_enabled)
+            self._update(job_id, status="complete", stage="Ready to review", progress=100, clips=clips)
+        finally:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            if source["kind"] == "file":
+                Path(source["path"]).unlink(missing_ok=True)
+
+    @staticmethod
+    def _thumbnail(video_path, thumbnail_path):
+        thumbnail_path.parent.mkdir(parents=True, exist_ok=True)
+        result = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-ss", "0.5", "-i", str(video_path),
+             "-frames:v", "1", "-vf", "scale=270:-2", str(thumbnail_path)],
+            capture_output=True, text=True, check=False,
+        )
+        if result.returncode != 0:
+            raise ClipError(f"Thumbnail generation failed: {result.stderr.strip()}")
+
+    def snapshot(self, job_id):
+        with self.condition:
+            if job_id not in self.jobs:
+                return None
+            return dict(self.jobs[job_id])
+
+    def all_jobs(self):
+        with self.condition:
+            return [dict(job) for job in self.jobs.values()]
+
+
+def create_app(test_config=None):
+    app = Flask(__name__)
+    app.config.from_mapping(
+        MAX_CONTENT_LENGTH=500 * 1024 * 1024,
+        MIN_FREE_BYTES=100 * 1024 * 1024,
+        INPUT_DIR=ROOT / "input",
+        JOB_DIR=ROOT / "output" / "web_jobs",
+        METADATA_DIR=ROOT / "output" / "projects",
+        STAGING_DIR=ROOT / ".web_staging",
+        SECRET_KEY=uuid.uuid4().hex,
+    )
+    if test_config:
+        app.config.update(test_config)
+        if "METADATA_DIR" not in test_config:
+            app.config["METADATA_DIR"] = Path(app.config["JOB_DIR"]) / "_projects"
+    app.config["INPUT_DIR"] = Path(app.config["INPUT_DIR"])
+    app.config["JOB_DIR"] = Path(app.config["JOB_DIR"])
+    app.config["METADATA_DIR"] = Path(app.config["METADATA_DIR"])
+    app.config["STAGING_DIR"] = Path(app.config["STAGING_DIR"])
+    app.config["INPUT_DIR"].mkdir(parents=True, exist_ok=True)
+    app.config["JOB_DIR"].mkdir(parents=True, exist_ok=True)
+    app.config["METADATA_DIR"].mkdir(parents=True, exist_ok=True)
+    app.config["STAGING_DIR"].mkdir(parents=True, exist_ok=True)
+    app.job_manager = JobManager(app)
+
+    @app.errorhandler(RequestEntityTooLarge)
+    def too_large(_error):
+        return jsonify({"error": "Upload exceeds the configured 500 MB limit"}), 413
+
+    @app.get("/")
+    def index():
+        return render_template("index.html", app_version=APP_VERSION)
+
+    @app.get("/api/health")
+    def health():
+        usage = shutil.disk_usage(app.config["INPUT_DIR"])
+        return jsonify({"ok": True, "version": APP_VERSION, "free_bytes": usage.free, "upload_limit_bytes": app.config["MAX_CONTENT_LENGTH"]})
+
+    @app.get("/api/settings")
+    def settings():
+        whisper = os.environ.get("WHISPER_CPP_BIN")
+        return jsonify({"version": APP_VERSION, "ffmpeg": bool(shutil.which("ffmpeg")), "ffprobe": bool(shutil.which("ffprobe")), "whisper_cpp": bool(whisper and Path(whisper).is_file()), "port": os.environ.get("CLIPPING_STUDIO_PORT", request.host.rsplit(":", 1)[-1])})
+
+    @app.get("/api/videos")
+    def existing_videos():
+        videos = []
+        for path in sorted(app.config["INPUT_DIR"].iterdir()):
+            if not path.is_file() or path.suffix.lower() not in VIDEO_EXTENSIONS:
+                continue
+            try:
+                videos.append({"id": video_identifier(app.config["SECRET_KEY"], path), **metadata_summary(path)})
+            except ClipError:
+                continue
+        return jsonify({"videos": videos})
+
+    @app.post("/api/jobs")
+    def create_job():
+        usage = shutil.disk_usage(app.config["INPUT_DIR"])
+        if usage.free < app.config["MIN_FREE_BYTES"]:
+            return jsonify({"error": "Not enough free disk space for a new job"}), 507
+        upload = request.files.get("file")
+        url = (request.form.get("url") or "").strip()
+        existing_id = (request.form.get("existing_id") or "").strip()
+        source_count = sum(bool(value) for value in (upload, url, existing_id))
+        if source_count != 1:
+            return jsonify({"error": "Choose one local file, existing video, or authorized URL"}), 400
+        try:
+            max_clips = int(request.form.get("max_clips", "5"))
+            min_duration = float(request.form.get("min_duration", "3"))
+            max_duration = float(request.form.get("max_duration", "8"))
+            mode = (request.form.get("mode") or "basic").strip().lower()
+            captions_enabled = (request.form.get("captions_enabled") or "").strip().lower() in {"1", "true", "on", "yes"}
+            framing_mode = (request.form.get("framing_mode") or "center").strip().lower()
+            if max_clips < 1 or min_duration <= 0 or max_duration < min_duration or mode not in {"basic", "smart"} or framing_mode not in {"center", "smart"}:
+                raise ValueError
+        except ValueError:
+            return jsonify({"error": "Invalid clip count or duration controls"}), 400
+        if upload:
+            filename = secure_filename(upload.filename or "")
+            if not filename or Path(filename).suffix.lower() not in VIDEO_EXTENSIONS:
+                return jsonify({"error": "Choose a supported video file"}), 400
+            staging = app.config["STAGING_DIR"] / "uploads"
+            staging.mkdir(parents=True, exist_ok=True)
+            saved = staging / f"{uuid.uuid4().hex}_{filename}"
+            upload.save(saved)
+            source = {"kind": "file", "path": str(saved), "filename": filename}
+        elif existing_id:
+            try:
+                existing = resolve_managed_video(app, existing_id)
+            except ClipError as exc:
+                return jsonify({"error": str(exc)}), 400
+            source = {"kind": "existing", "video_id": existing_id, "filename": existing.name}
+        else:
+            source = {"kind": "url", "url": url}
+        source.update({"max_clips": max_clips, "min_duration": min_duration, "max_duration": max_duration, "mode": mode, "captions_enabled": captions_enabled, "framing_mode": framing_mode})
+        try:
+            job = app.job_manager.submit(source)
+        except Exception:
+            if upload:
+                saved.unlink(missing_ok=True)
+            raise
+        return jsonify({"job": public_job(job)}), 202
+
+    @app.get("/api/jobs")
+    def jobs():
+        return jsonify({"jobs": [public_job(job) for job in app.job_manager.all_jobs()]})
+
+    @app.get("/api/jobs/<job_id>")
+    def job(job_id):
+        snapshot = app.job_manager.snapshot(job_id)
+        if snapshot is None:
+            return jsonify({"error": "Job not found"}), 404
+        return jsonify({"job": public_job(snapshot)})
+
+    @app.post("/api/jobs/<job_id>/retry")
+    def retry_job(job_id):
+        snapshot = app.job_manager.snapshot(job_id)
+        if snapshot is None:
+            return jsonify({"error": "Job not found"}), 404
+        if snapshot.get("status") not in {"interrupted", "failed", "cancelled"}:
+            return jsonify({"error": "Only interrupted, failed, or cancelled jobs can be retried"}), 409
+        try:
+            source_path = Path(snapshot.get("input_path", "")).resolve()
+            input_dir = app.config["INPUT_DIR"].resolve()
+            if input_dir not in source_path.parents or not source_path.is_file():
+                raise ClipError("Retry unavailable: the managed source video is missing")
+            validate_video(source_path)
+            previous = snapshot.get("source") or {}
+            source = {"kind": "retry_existing", "path": str(source_path), "filename": source_path.name,
+                      "max_clips": int(previous.get("max_clips", 5)), "min_duration": float(previous.get("min_duration", 3)),
+                      "max_duration": float(previous.get("max_duration", 8)), "mode": previous.get("mode", "basic"),
+                      "captions_enabled": bool(previous.get("captions_enabled")),
+                      "framing_mode": previous.get("framing_mode", "center"), "retry_of": job_id}
+            job = app.job_manager.submit(source)
+            return jsonify({"job": public_job(job)}), 202
+        except (ClipError, OSError, ValueError, TypeError) as exc:
+            return jsonify({"error": str(exc)}), 409
+
+    @app.post("/api/jobs/<job_id>/export")
+    def export_edits(job_id):
+        snapshot = app.job_manager.snapshot(job_id)
+        if snapshot is None:
+            return jsonify({"error": "Job not found"}), 404
+        if snapshot.get("status") != "complete":
+            return jsonify({"error": "Only completed jobs can be re-exported"}), 409
+        payload = request.get_json(silent=True) or {}
+        edits = payload.get("clips")
+        if not isinstance(edits, list) or not edits:
+            return jsonify({"error": "Provide at least one clip boundary"}), 400
+        job_dir = safe_child(app.config["JOB_DIR"], job_id)
+        manifest_path = safe_child(job_dir, "manifest.json")
+        try:
+            original = json.loads(manifest_path.read_text(encoding="utf-8"))
+            source_path = Path(snapshot.get("input_path", ""))
+            if not source_path.is_file():
+                raise ClipError("Managed source is no longer available")
+            duration = media_duration(probe_media(source_path))
+            by_name = {entry["filename"]: dict(entry) for entry in original}
+            edited_manifest = []
+            for edit in edits:
+                if not isinstance(edit, dict) or edit.get("filename") not in by_name:
+                    raise ClipError("Unknown clip filename")
+                start = float(edit.get("start"))
+                end = float(edit.get("end"))
+                if not math.isfinite(start) or not math.isfinite(end) or start < 0 or end <= start or end > duration + 0.25:
+                    raise ClipError("Clip boundaries are outside the source video")
+                entry = by_name[edit["filename"]]
+                entry["start"] = round(start, 3)
+                entry["duration"] = round(min(end, duration) - start, 3)
+                if (snapshot.get("source") or {}).get("framing_mode") == "smart":
+                    entry["framing"] = analyze_reframe(source_path, entry["start"], entry["duration"])
+                edited_manifest.append(entry)
+            edited_dir = safe_child(job_dir, f"clips-edited-{uuid.uuid4().hex}")
+            edited_manifest_path = safe_child(job_dir, f"manifest-edited-{uuid.uuid4().hex}.json")
+            edited_manifest_path.write_text(json.dumps(edited_manifest, indent=2) + "\n", encoding="utf-8")
+            results = run_batch(source_path, edited_manifest_path, edited_dir)
+            failures = [message for _, success, message in results if not success]
+            if failures:
+                return jsonify({"error": "; ".join(failures)}), 422
+            clips = []
+            for index, entry in enumerate(edited_manifest):
+                clip_path = safe_child(edited_dir, entry["filename"])
+                framing = entry.get("framing") or {}
+                clips.append({**entry, **metadata_summary(clip_path), "media_url": f"/media/{job_id}/{edited_dir.name}/{entry['filename']}", "framing_mode": framing.get("mode", "center_crop"), "framing_fallback": bool(framing.get("fallback", False)), "framing_reason": framing.get("reason")})
+            records = list(snapshot.get("export_records") or [])
+            records.append({"kind": "boundary-edit", "created_at": utc_now(), "directory": edited_dir.name, "filenames": [entry["filename"] for entry in edited_manifest]})
+            app.job_manager._update(job_id, export_records=records)
+            return jsonify({"clips": clips}), 200
+        except (ClipError, OSError, ValueError, TypeError) as exc:
+            return jsonify({"error": str(exc)}), 400
+
+    @app.get("/media/<job_id>/<path:relative_path>")
+    def media(job_id, relative_path):
+        job_dir = safe_child(app.config["JOB_DIR"], job_id)
+        file_path = safe_child(job_dir, relative_path)
+        if not file_path.is_file() or file_path.suffix.lower() not in {".mp4", ".jpg", ".srt", ".ass", ".vtt"}:
+            return jsonify({"error": "Media not found"}), 404
+        return send_from_directory(job_dir, relative_path, as_attachment=False)
+
+    @app.post("/api/jobs/<job_id>/captions")
+    def captions(job_id):
+        snapshot = app.job_manager.snapshot(job_id)
+        if snapshot is None:
+            return jsonify({"error": "Job not found"}), 404
+        if snapshot.get("status") != "complete":
+            return jsonify({"error": "Only completed jobs can export captions"}), 409
+        job_dir = safe_child(app.config["JOB_DIR"], job_id)
+        transcript_path = safe_child(job_dir, "transcript.json")
+        if not transcript_path.is_file():
+            reason = (snapshot.get("detection") or {}).get("reason", "transcription was unavailable")
+            return jsonify({"error": f"Captions unavailable: Basic fallback used ({reason})"}), 409
+        payload = request.get_json(silent=True) or {}
+        filename = str(payload.get("filename", ""))
+        if Path(filename).name != filename or Path(filename).suffix.lower() != ".mp4":
+            return jsonify({"error": "Invalid clip filename"}), 400
+        entry = next((item for item in snapshot.get("clips", []) if item.get("filename") == filename), None)
+        if entry is None:
+            return jsonify({"error": "Unknown clip filename"}), 400
+        try:
+            fmt = payload.get("format", "both")
+            if fmt not in {"srt", "ass", "both"}: raise ClipError("Invalid caption format")
+            style = validate_style(payload.get("style"))
+            transcript = json.loads(transcript_path.read_text(encoding="utf-8"))
+            items = transcript_captions(transcript, entry["start"], entry["start"] + entry["duration"])
+            target = safe_child(job_dir, "captions")
+            target.mkdir(exist_ok=True)
+            stem = Path(filename).stem + "-" + uuid.uuid4().hex[:10]
+            response = {"captions": items, "caption_available": bool(items), "caption_status": "Captions ready" if items else "No transcript text in this clip"}
+            vtt = target / f"{stem}.vtt"; write_vtt(items, vtt); response["vtt_url"] = f"/media/{job_id}/captions/{vtt.name}"
+            if fmt in {"srt", "both"}:
+                out = target / f"{stem}.srt"; write_srt(items, out); response["srt_url"] = f"/media/{job_id}/captions/{out.name}"
+            if fmt in {"ass", "both"} or payload.get("burn"):
+                out = target / f"{stem}.ass"; write_ass(items, out, style); response["ass_url"] = f"/media/{job_id}/captions/{out.name}"
+            if payload.get("burn"):
+                source = safe_child(job_dir, "clips") / filename
+                if not source.is_file(): raise ClipError("Clip source is unavailable")
+                out = target / f"{stem}-captioned.mp4"; burn_subtitles(source, response.get("ass_url") and target / Path(response["ass_url"]).name, out)
+                response["burned_url"] = f"/media/{job_id}/captions/{out.name}"; response["display_media_url"] = response["burned_url"]
+            exports = list(snapshot.get("caption_exports") or [])
+            exports.append({"created_at": utc_now(), "filename": filename, "vtt": response.get("vtt_url"), "srt": response.get("srt_url"), "ass": response.get("ass_url"), "burned": response.get("burned_url")})
+            app.job_manager._update(job_id, caption_exports=exports)
+            return jsonify(response)
+        except (ClipError, OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+            return jsonify({"error": str(exc)}), 400
+
+    return app
+
+
+def resolve_managed_video(app, identifier):
+    if not identifier or not isinstance(identifier, str) or len(identifier) != 24:
+        raise ClipError("Invalid existing-video identifier")
+    for path in app.config["INPUT_DIR"].iterdir():
+        if path.is_file() and path.suffix.lower() in VIDEO_EXTENSIONS and hmac.compare_digest(video_identifier(app.config["SECRET_KEY"], path), identifier):
+            if not path.exists():
+                raise ClipError("Selected video no longer exists")
+            validate_video(path)
+            return path
+    raise ClipError("Selected video was not found")
+
+
+def public_job(job):
+    result = dict(job)
+    result.pop("input_path", None)
+    source = dict(result.get("source") or {})
+    source.pop("path", None)
+    result["source"] = source
+    return result
+
+
+app = create_app()
+
+
+if __name__ == "__main__":
+    print("Clipping Studio running locally at http://127.0.0.1:5000")
+    app.run(host="127.0.0.1", port=int(os.environ.get("CLIPPING_STUDIO_PORT", "5000")), threaded=True)

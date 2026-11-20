@@ -1,0 +1,184 @@
+(() => {
+  const state = { mode: "file", jobs: [], clips: [], jobId: null, polling: null };
+  const terminal = new Set(["complete", "failed", "interrupted", "cancelled"]);
+  const $ = (selector) => document.querySelector(selector);
+  const $$ = (selector) => [...document.querySelectorAll(selector)];
+  const required = ["app-shell", "page-title", "job-form", "job-status", "gallery", "stat-projects", "setting-version", "framing-control-template"];
+
+  function text(selector, value) { const node = $(selector); if (node) node.textContent = value; }
+  function html(selector, value) { const node = $(selector); if (node) node.innerHTML = value; }
+  function escape(value) { return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c])); }
+  function diag(key, value) { const node = document.querySelector(`[data-diagnostic="${key}"]`); if (node) node.textContent = value; }
+  function statusLabel(job) { return job.status === "interrupted" ? "Interrupted — restart required" : `${job.status[0].toUpperCase()}${job.status.slice(1)}`; }
+
+  function verifyMarkup() {
+    const missing = required.filter((id) => !document.getElementById(id));
+    if (!missing.length) return true;
+    console.error("Clipping Studio UI asset mismatch: missing", missing);
+    const fallback = document.createElement("div");
+    fallback.className = "fatal-ui-error";
+    fallback.textContent = `Dashboard assets are mismatched (missing: ${missing.join(", ")}). Restart Clipping Studio and refresh this page.`;
+    document.body.prepend(fallback);
+    return false;
+  }
+
+  async function api(url, options) {
+    const response = await fetch(url, options);
+    let payload = {};
+    try { payload = await response.json(); } catch (_) { }
+    if (!response.ok) throw new Error(payload.error || `Request failed (HTTP ${response.status})`);
+    return payload;
+  }
+
+  function showView(name) {
+    $$(".view").forEach((view) => view.classList.toggle("active", view.id === `view-${name}`));
+    $$(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.section === name));
+    text("#page-title", ({ dashboard:"Good to see you.", library:"Media library", generator:"Build your next set", editor:"Review the cut", settings:"Local studio configuration" })[name] || "Clipping Studio");
+    history.replaceState(null, "", `#${name}`);
+  }
+
+  function rememberJob(id) { state.jobId = id; localStorage.setItem("clipping-studio.latest-job", id); diag("job", id); }
+  function stopPolling() { if (state.polling) clearInterval(state.polling); state.polling = null; }
+  function showError(message) { text("#error-box", message); $("#error-box")?.classList.remove("hidden"); diag("error", message); }
+  function clearError() { $("#error-box")?.classList.add("hidden"); diag("error", "none"); }
+
+  function renderProjects() {
+    const jobs = [...state.jobs].sort((a, b) => String(b.updated_at || b.created_at).localeCompare(String(a.updated_at || a.created_at)));
+    const recent = jobs.slice(0, 6).map((job) => `<button class="project-row" data-open-job="${job.id}"><span><strong>${escape(job.source?.filename || `Project ${job.id.slice(0, 8)}`)}</strong><small>${escape(statusLabel(job))} · ${job.clips?.length || 0} clips</small></span><span>→</span></button>`).join("") || '<div class="activity-empty">No saved projects yet.</div>';
+    html("#dashboard-projects", recent);
+    html("#library-projects", jobs.map((job) => `<article class="library-card"><span class="eyebrow">${escape(job.status)}</span><h3>${escape(job.source?.filename || `Project ${job.id.slice(0, 8)}`)}</h3><p>${job.clips?.length || 0} clips · ${escape(job.detection?.mode || job.source?.mode || "local")}</p><button class="text-button" data-open-job="${job.id}">Open project →</button>${["interrupted","failed","cancelled"].includes(job.status) ? `<button class="text-button" data-retry-job="${job.id}">Retry</button>` : ""}</article>`).join("") || '<div class="activity-empty">No projects found.</div>');
+    $$('[data-open-job]').forEach((button) => button.addEventListener("click", () => openJob(button.dataset.openJob)));
+    $$('[data-retry-job]').forEach((button) => button.addEventListener("click", () => retryJob(button.dataset.retryJob)));
+  }
+
+  function renderVideos(videos) {
+    html("#library-videos", videos.map((video) => `<article class="library-card"><span class="eyebrow">MANAGED VIDEO</span><h3>${escape(video.filename)}</h3><p>${video.duration.toFixed(1)} sec · ${video.width}×${video.height}</p><button class="text-button" data-use-video="${video.id}">Use for Shorts →</button></article>`).join("") || '<div class="activity-empty">No managed videos found.</div>');
+    html("#existing-input", videos.length ? videos.map((video) => `<option value="${video.id}">${escape(video.filename)} · ${video.duration.toFixed(1)}s</option>`).join("") : '<option value="">No managed videos</option>');
+    $$('[data-use-video]').forEach((button) => button.addEventListener("click", () => { state.mode = "existing"; switchSourceMode(); $("#existing-input").value = button.dataset.useVideo; showView("generator"); }));
+  }
+
+  function renderEditor(clips) {
+    state.clips = clips || [];
+    $("#editor-empty")?.classList.toggle("hidden", Boolean(state.clips.length));
+    $("#gallery")?.classList.toggle("hidden", !state.clips.length);
+    $("#export-edits")?.classList.toggle("hidden", !state.clips.length);
+    text("#editor-status", state.clips.length ? `${state.clips.length} clips ready` : "No project selected");
+    html("#gallery", state.clips.map((clip, index) => {
+      const media = clip.display_media_url || clip.media_url;
+      const track = clip.caption_url && !clip.captioned_media_url ? `<track kind="subtitles" srclang="hi" label="Hindi / English" src="${clip.caption_url}" default>` : "";
+      return `<article class="clip-card"><video controls preload="metadata" src="${media}" data-clean="${clip.media_url}" data-captioned="${clip.captioned_media_url || ""}">${track}</video><div class="clip-info"><strong>${escape(clip.title || clip.filename)}</strong><span>${Number(clip.duration || 0).toFixed(1)} sec · score ${clip.score ?? "—"}</span><span class="caption-status">${clip.caption_available ? `Captions ready <button class="caption-toggle" data-index="${index}">On</button>` : "Captions unavailable"}</span>${clip.transcript_snippet ? `<p>${escape(clip.transcript_snippet)}</p>` : ""}<div class="edit-row"><label>Start<input class="boundary" data-index="${index}" data-field="start" type="number" step=".1" value="${clip.start}"></label><label>End<input class="boundary" data-index="${index}" data-field="end" type="number" step=".1" value="${(clip.start + clip.duration).toFixed(3)}"></label></div><a class="download-link" href="${clip.media_url}" download>Clean MP4</a>${clip.captioned_media_url ? `<a class="download-link" href="${clip.captioned_media_url}" download>Captioned MP4</a>` : ""}${clip.caption_url ? `<a class="download-link" href="${clip.caption_url}" download>VTT</a>` : ""}<button class="caption-button" data-caption="${escape(clip.filename)}">Generate captions</button></div></article>`;
+    }).join(""));
+    $$(".clip-card").forEach((card, index) => {
+      const clip = state.clips[index];
+      const status = document.createElement("span");
+      status.className = "framing-status";
+      status.textContent = clip.framing_fallback
+        ? "Smart Reframe unavailable — center crop used"
+        : clip.framing_mode === "subject_reframe"
+          ? "Smart Reframe — visual subject trajectory"
+          : "Standard center crop";
+      card.querySelector(".clip-info")?.prepend(status);
+    });
+    $$(".caption-toggle").forEach((button) => button.addEventListener("click", () => toggleCaptions(button)));
+    $$('[data-caption]').forEach((button) => button.addEventListener("click", () => exportCaptions(button.dataset.caption, button)));
+  }
+
+  function toggleCaptions(button) {
+    const video = $$(".clip-card video")[Number(button.dataset.index)];
+    if (!video) return;
+    const on = button.textContent === "On";
+    const time = video.currentTime;
+    if (video.dataset.captioned) { video.src = on ? video.dataset.clean : video.dataset.captioned; video.load(); video.currentTime = time; }
+    else if (video.textTracks[0]) video.textTracks[0].mode = on ? "disabled" : "showing";
+    button.textContent = on ? "Off" : "On";
+  }
+
+  async function exportCaptions(filename, button) {
+    button.disabled = true;
+    try {
+      const result = await api(`/api/jobs/${state.jobId}/captions`, { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({ filename, format:"both", burn:true }) });
+      button.insertAdjacentHTML("afterend", ` <a class="download-link" href="${result.burned_url}" download>Captioned MP4</a>`);
+    } catch (error) { showError(error.message); }
+    finally { button.disabled = false; }
+  }
+
+  function completeJob(job) {
+    stopPolling(); rememberJob(job.id);
+    if (job.status === "complete") { renderEditor(job.clips); text("#job-status", "Completed"); diag("submit", "complete"); showView("editor"); }
+    else { text("#job-status", statusLabel(job)); diag("submit", job.status); diag("error", job.error || job.stage); }
+    $("#generate-button").disabled = false;
+    $("#processing-bar")?.classList.add("hidden");
+  }
+
+  function pollJob(id) {
+    stopPolling(); rememberJob(id); showView("generator"); diag("submit", "tracking"); $("#processing-bar")?.classList.remove("hidden");
+    const poll = async () => {
+      try {
+        const result = await api(`/api/jobs/${id}`); const job = result.job;
+        if (terminal.has(job.status)) return completeJob(job);
+        text("#job-status", `${job.stage} · ${job.progress}%`); text("#job-progress", `${job.progress}%`);
+      } catch (error) { stopPolling(); showError(error.message); }
+    };
+    poll(); state.polling = setInterval(poll, 800);
+  }
+
+  async function openJob(id) { try { const { job } = await api(`/api/jobs/${id}`); terminal.has(job.status) ? completeJob(job) : pollJob(id); } catch (error) { showError(error.message); } }
+  async function retryJob(id) { try { const { job } = await api(`/api/jobs/${id}/retry`, { method:"POST" }); pollJob(job.id); } catch (error) { showError(error.message); } }
+
+  async function submitJob(event) {
+    event.preventDefault(); clearError(); const body = new FormData();
+    if (state.mode === "file") { const file = $("#file-input").files[0]; if (!file) return showError("Choose a video file first."); body.append("file", file); }
+    else if (state.mode === "existing") { if (!$("#existing-input").value) return showError("Choose an existing video."); body.append("existing_id", $("#existing-input").value); }
+    else { const url = $("#url-input").value.trim(); if (!url) return showError("Enter an authorized URL."); body.append("url", url); }
+    ["max-clips", "min-duration", "max-duration"].forEach((id) => body.append(id.replace(/-/g, "_"), $("#" + id).value));
+    body.append("mode", $("#detection-mode").value); body.append("framing_mode", $("#framing-mode")?.value || "center"); body.append("captions_enabled", $("#captions-enabled").checked ? "1" : "0");
+    $("#generate-button").disabled = true; $("#processing-bar")?.classList.remove("hidden"); diag("submit", "sending");
+    try { const { job } = await api("/api/jobs", { method:"POST", body }); pollJob(job.id); }
+    catch (error) { $("#generate-button").disabled = false; $("#processing-bar")?.classList.add("hidden"); showError(error.message); }
+  }
+
+  function switchSourceMode() { ["file","existing","url"].forEach((mode) => $("#" + mode + "-mode")?.classList.toggle("hidden", state.mode !== mode)); $$(".tab").forEach((tab) => tab.classList.toggle("active", tab.dataset.mode === state.mode)); }
+
+  async function exportEdits() {
+    if (!state.jobId) return;
+    const clips = state.clips.map((clip, index) => ({ filename:clip.filename, start:Number($(`[data-index="${index}"][data-field="start"]`).value), end:Number($(`[data-index="${index}"][data-field="end"]`).value) }));
+    try { const result = await api(`/api/jobs/${state.jobId}/export`, { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({ clips }) }); renderEditor(result.clips); }
+    catch (error) { showError(error.message); }
+  }
+
+  async function loadWorkspace() {
+    try {
+      const [health, jobsData, videosData, settings] = await Promise.all([api("/api/health"), api("/api/jobs"), api("/api/videos"), api("/api/settings")]);
+      state.jobs = jobsData.jobs || [];
+      text("#sidebar-version", health.version); text("#stat-projects", state.jobs.length); text("#stat-videos", videosData.videos.length); text("#stat-clips", state.jobs.reduce((sum, job) => sum + (job.clips?.length || 0), 0)); text("#stat-health", "Online"); text("#stat-engine", `${health.version} · local`); text("#disk-status", `${Math.round(health.free_bytes / 1073741824)} GB free`);
+      text("#setting-version", health.version); text("#setting-server", `127.0.0.1:${settings.port}`); text("#setting-storage", `${state.jobs.length} projects`); text("#setting-ffmpeg", settings.ffmpeg ? "Available" : "Unavailable"); text("#setting-ffprobe", settings.ffprobe ? "Available" : "Unavailable"); text("#setting-whisper", settings.whisper_cpp ? "Available" : "Not configured");
+      diag("health", `ok ${health.version}`); renderProjects(); renderVideos(videosData.videos);
+      const remembered = localStorage.getItem("clipping-studio.latest-job"); const preferred = state.jobs.find((job) => job.id === remembered && job.status === "complete") || state.jobs.find((job) => job.status === "complete");
+      if (preferred) await openJob(preferred.id);
+    } catch (error) { diag("health", "unavailable"); showError(error.message); }
+  }
+
+  function ensureFramingControl() {
+    if ($("#framing-mode")) return;
+    const template = $("#framing-control-template");
+    const grid = $(".form-grid");
+    if (!template || !grid) return;
+    const content = template.content.cloneNode(true);
+    const label = content.querySelector("label");
+    const note = content.querySelector(".framing-help");
+    if (label) grid.append(label);
+    if (note) grid.after(note);
+  }
+
+  function init() {
+    if (!verifyMarkup()) return;
+    $$(".nav-item").forEach((button) => button.addEventListener("click", () => showView(button.dataset.section)));
+    $$('[data-go]').forEach((button) => button.addEventListener("click", () => showView(button.dataset.go)));
+    $$(".tab").forEach((button) => button.addEventListener("click", () => { state.mode = button.dataset.mode; switchSourceMode(); }));
+    $$(".library-tab").forEach((button) => button.addEventListener("click", () => { $$(".library-tab").forEach((tab) => tab.classList.remove("active")); button.classList.add("active"); $("#library-projects").classList.toggle("hidden", button.dataset.libraryTab !== "projects"); $("#library-videos").classList.toggle("hidden", button.dataset.libraryTab !== "videos"); }));
+    $("#job-form").addEventListener("submit", submitJob); $("#export-edits").addEventListener("click", exportEdits); $("#refresh-button").addEventListener("click", () => { stopPolling(); loadWorkspace(); });
+    $("#file-input").addEventListener("change", (event) => { if (event.target.files[0]) text("#file-label", event.target.files[0].name); });
+    ensureFramingControl(); if (location.hash) showView(location.hash.slice(1)); loadWorkspace();
+  }
+  init();
+})();

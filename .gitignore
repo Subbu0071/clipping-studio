@@ -1,0 +1,25 @@
+# Local media, models, tools, and runtime state are never versioned.
+input/
+output/
+models/
+tools/
+logs/
+backups/
+.web_staging/
+
+# Python and test artifacts.
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+
+# Local configuration and operating-system files.
+.env
+.env.*
+*.log
+Thumbs.db
+Desktop.ini
+
+# Editor files.
+.vscode/
+.idea/

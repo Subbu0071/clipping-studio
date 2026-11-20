@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en" data-ui-version="{{ app_version }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="clipping-studio-version" content="{{ app_version }}">
+  <title>Clipping Studio</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css', v=app_version) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='reframe.css', v=app_version) }}">
+</head>
+<body>
+  <div class="app-shell" id="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="#dashboard"><span class="brand-mark">CS</span><span>CLIPPING<br><b>STUDIO</b></span></a>
+      <p class="sidebar-label">Workspace</p>
+      <nav class="nav" aria-label="Main navigation">
+        <button class="nav-item active" data-section="dashboard">⌂ <span>Dashboard</span></button>
+        <button class="nav-item" data-section="library">▣ <span>Media Library</span></button>
+        <button class="nav-item" data-section="generator">✦ <span>AI Shorts Generator</span></button>
+        <button class="nav-item" data-section="editor">◈ <span>Clip Editor</span></button>
+        <button class="nav-item" data-section="settings">⚙ <span>Settings</span></button>
+      </nav>
+      <div class="sidebar-footer"><span class="online-dot"></span>Local workspace <small id="sidebar-version">Checking…</small></div>
+    </aside>
+    <main class="main-content">
+      <header class="topbar">
+        <div><span class="eyebrow">PRIVATE LOCAL WORKSPACE</span><h1 id="page-title">Good to see you.</h1></div>
+        <div class="topbar-actions"><span class="disk-pill" id="disk-status">Checking storage</span><button class="icon-button" id="refresh-button" aria-label="Refresh workspace">↻</button></div>
+      </header>
+
+      <section class="view active" id="view-dashboard">
+        <div class="hero-card"><div><span class="eyebrow violet">AI VIDEO WORKBENCH</span><h2>Turn long-form into <em>short-form momentum.</em></h2><p>Find the moments worth sharing, shape them for vertical, and keep every export safely on your machine.</p><button class="primary-button" data-go="generator">Create new Shorts <span>→</span></button></div><div class="hero-orb">✦</div></div>
+        <div class="section-heading"><div><span class="eyebrow">OVERVIEW</span><h2>Workspace pulse</h2></div></div>
+        <div class="stat-grid"><article class="stat-card"><span>Saved projects</span><strong id="stat-projects">—</strong><small>persisted locally</small></article><article class="stat-card"><span>Managed videos</span><strong id="stat-videos">—</strong><small>verified sources</small></article><article class="stat-card"><span>Generated clips</span><strong id="stat-clips">—</strong><small>available to review</small></article><article class="stat-card accent"><span>System status</span><strong id="stat-health">Checking</strong><small id="stat-engine">local services</small></article></div>
+        <div class="two-column"><section class="surface-panel"><div class="panel-title"><div><span class="eyebrow">RECENT PROJECTS</span><h3>Pick up where you left off</h3></div><button class="text-button" data-go="library">View all →</button></div><div id="dashboard-projects" class="project-list"></div></section><section class="surface-panel"><div class="panel-title"><div><span class="eyebrow">PROCESSING</span><h3>Studio activity</h3></div><span class="status-chip" id="dashboard-job-state">Idle</span></div><div id="dashboard-activity" class="activity-empty">No active processing jobs.</div></section></div>
+      </section>
+
+      <section class="view" id="view-library"><div class="section-heading"><div><span class="eyebrow">MEDIA LIBRARY</span><h2>Sources & projects</h2><p>Verified sources and recovered work.</p></div><button class="primary-button compact" data-go="generator">New Shorts +</button></div><div class="library-tabs"><button class="library-tab active" data-library-tab="projects">Projects</button><button class="library-tab" data-library-tab="videos">Managed videos</button></div><div id="library-projects" class="library-grid"></div><div id="library-videos" class="library-grid hidden"></div></section>
+
+      <section class="view" id="view-generator"><div class="section-heading"><div><span class="eyebrow violet">AI SHORTS GENERATOR</span><h2>Build your next set</h2><p>Choose a source, tune the cut profile, and let the local pipeline do the heavy lifting.</p></div></div><div class="generator-layout"><form id="job-form" class="surface-panel generator-form"><div class="source-tabs"><button type="button" class="tab active" data-mode="file">Upload file</button><button type="button" class="tab" data-mode="existing">Existing video</button><button type="button" class="tab" data-mode="url">Authorized URL</button></div><div id="file-mode" class="mode-pane"><label class="dropzone" for="file-input"><input id="file-input" type="file" accept="video/*"><span class="upload-icon">↑</span><strong id="file-label">Drop a video here</strong><small>or browse · up to 500 MB</small></label></div><div id="existing-mode" class="mode-pane hidden"><label class="field-label" for="existing-input">MANAGED SOURCE</label><select class="text-input" id="existing-input"><option value="">Loading videos…</option></select><small class="helper">Reuse a verified video without importing it again.</small></div><div id="url-mode" class="mode-pane hidden"><label class="field-label" for="url-input">AUTHORIZED VIDEO URL</label><input class="text-input" id="url-input" type="url" placeholder="https://…"><small class="helper">Only use video you own or have permission to download.</small></div><hr><div class="form-grid"><label><span class="field-label">SHORTS</span><input class="text-input" id="max-clips" value="5" inputmode="numeric"></label><label><span class="field-label">MIN DURATION</span><input class="text-input" id="min-duration" value="3" type="number" min="1" step=".5"></label><label><span class="field-label">MAX DURATION</span><input class="text-input" id="max-duration" value="8" type="number" min="1" step=".5"></label><label><span class="field-label">DETECTION</span><select class="text-input" id="detection-mode"><option value="basic">Basic · signals</option><option value="smart">Smart · transcript</option></select></label></div><label class="check-row"><input id="captions-enabled" type="checkbox"><span><b>Enable captions by default</b><small>Burn a captioned rendition for Smart exports</small></span></label><button class="primary-button full" id="generate-button" type="submit">Generate Shorts <span>→</span></button><div class="error-box hidden" id="error-box" role="alert"></div></form><aside class="surface-panel pipeline-card"><span class="eyebrow">LOCAL PIPELINE</span><h3>From source to story</h3><div class="pipeline-step"><b>01</b><span><strong>Import & verify</strong><small>FFprobe validates the source</small></span></div><div class="pipeline-step"><b>02</b><span><strong>Find highlights</strong><small>Basic signals or Smart transcript</small></span></div><div class="pipeline-step"><b>03</b><span><strong>Export vertical clips</strong><small>1080 × 1920 · H.264 / AAC</small></span></div></aside></div><div class="processing-bar hidden" id="processing-bar"><span class="spinner"></span><div><b id="job-status">Preparing job…</b><small id="job-progress">0%</small></div></div></section>
+
+      <template id="framing-control-template"><label><span class="field-label">FRAMING</span><select class="text-input" id="framing-mode"><option value="center">Standard Center</option><option value="smart">Smart Reframe</option></select></label><p class="helper framing-help">Smart Reframe follows visually detected subjects when a local detector is available. It does not identify the active speaker.</p></template>
+
+      <section class="view" id="view-editor"><div class="section-heading"><div><span class="eyebrow violet">CLIP EDITOR</span><h2>Review the cut</h2><p>Edit supported timestamp boundaries, captions, and exports.</p></div><span class="status-chip" id="editor-status">No project selected</span></div><div id="editor-empty" class="empty-editor">Open a completed project from Dashboard or Media Library.</div><div id="gallery" class="editor-gallery hidden"></div><button id="export-edits" class="primary-button compact hidden">Export edited boundaries</button></section>
+
+      <section class="view" id="view-settings"><div class="section-heading"><div><span class="eyebrow">SETTINGS</span><h2>Local studio configuration</h2><p>Read-only runtime information; sensitive paths stay private.</p></div></div><div class="settings-grid"><section class="surface-panel settings-card"><span class="eyebrow">RUNTIME</span><div class="setting-row"><span>Application version</span><b id="setting-version">—</b></div><div class="setting-row"><span>Server address</span><b id="setting-server">—</b></div><div class="setting-row"><span>Storage</span><b id="setting-storage">Checking</b></div></section><section class="surface-panel settings-card"><span class="eyebrow">LOCAL ENGINES</span><div class="setting-row"><span>FFmpeg</span><b id="setting-ffmpeg">Checking</b></div><div class="setting-row"><span>FFprobe</span><b id="setting-ffprobe">Checking</b></div><div class="setting-row"><span>Whisper.cpp</span><b id="setting-whisper">Checking</b></div></section></div></section>
+      <section class="diagnostic-panel" id="diagnostic-panel" aria-live="polite"><span>API <b data-diagnostic="health">checking</b></span><span>Submission <b data-diagnostic="submit">idle</b></span><span>Job <b data-diagnostic="job">none</b></span><span>Last error <b data-diagnostic="error">none</b></span></section>
+    </main>
+  </div>
+  <script src="{{ url_for('static', filename='app.js', v=app_version) }}"></script>
+</body>
+</html>
