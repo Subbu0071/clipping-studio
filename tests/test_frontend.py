@@ -49,6 +49,7 @@ class FrontendSmokeTests(unittest.TestCase):
         health = client.get("/api/health").get_json()
         self.assertEqual(health["version"], APP_VERSION)
         self.assertEqual(health["instance_id"], APP_INSTANCE_ID)
+        self.assertIn("port", health)
         expectations = {
             "/static/js/app.js": ("javascript", "verifyMarkup"),
             "/static/css/styles.css": ("text/css", "--bg"),

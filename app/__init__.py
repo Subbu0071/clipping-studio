@@ -335,7 +335,8 @@ def create_app(test_config=None):
     @app.get("/api/health")
     def health():
         usage = shutil.disk_usage(app.config["INPUT_DIR"])
-        return jsonify({"ok": True, "version": APP_VERSION, "instance_id": APP_INSTANCE_ID, "free_bytes": usage.free, "upload_limit_bytes": app.config["MAX_CONTENT_LENGTH"]})
+        port = request.environ.get("SERVER_PORT") or request.host.rsplit(":", 1)[-1]
+        return jsonify({"ok": True, "version": APP_VERSION, "instance_id": APP_INSTANCE_ID, "port": str(port), "free_bytes": usage.free, "upload_limit_bytes": app.config["MAX_CONTENT_LENGTH"]})
 
     @app.get("/api/settings")
     def settings():

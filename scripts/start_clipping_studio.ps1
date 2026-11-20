@@ -18,15 +18,28 @@ function Test-PortFree([int]$Port) {
   return -not (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
 }
 
+function Test-CurrentProjectProcess($ProcessId) {
+  $candidate = Get-CimInstance Win32_Process -Filter "ProcessId=$ProcessId" -ErrorAction SilentlyContinue
+  if (-not $candidate) { return $false }
+  return ($candidate.CommandLine -like "*$appPath*") -and ($candidate.CommandLine -like "*$python*")
+}
+
+function Test-RequiredRoutes([string]$BaseUrl) {
+  foreach ($path in @('/api/health', '/api/jobs', '/api/trash', '/api/storage/summary')) {
+    try { $response = Invoke-WebRequest "$BaseUrl$path" -UseBasicParsing -TimeoutSec 3; if ([int]$response.StatusCode -ne 200) { return $false } }
+    catch { return $false }
+  }
+  return $true
+}
+
 $port = $PreferredPort
 $existing = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($existing) {
-  $owner = Get-CimInstance Win32_Process -Filter "ProcessId=$($existing.OwningProcess)" -ErrorAction SilentlyContinue
-  $belongsToCurrentProject = $owner -and $owner.ExecutablePath -eq $python -and $owner.CommandLine -like "*$appPath*"
+  $belongsToCurrentProject = Test-CurrentProjectProcess $existing.OwningProcess
   if ($belongsToCurrentProject) {
     $url = "http://127.0.0.1:$port"
-    try { $health = Invoke-RestMethod "$url/api/health" -TimeoutSec 1 } catch { $health = $null }
-    if ($health -and $health.version -eq $expectedVersion -and $health.instance_id -eq $expectedInstanceId) {
+    try { $health = Invoke-RestMethod "$url/api/health" -TimeoutSec 3 } catch { $health = $null }
+    if ($health -and $health.version -eq $expectedVersion -and $health.instance_id -eq $expectedInstanceId -and "$($health.port)" -eq "$port" -and (Test-RequiredRoutes $url)) {
       Write-Host "Clipping Studio $expectedVersion is already running at $url (PID $($existing.OwningProcess))."
       Start-Process $url
       exit 0
@@ -44,8 +57,8 @@ $errLog = Join-Path $projectRoot 'output\launcher-error.log'
 New-Item -ItemType Directory -Force -Path (Split-Path $log) | Out-Null
 $process = Start-Process -FilePath $python -ArgumentList $appPath -WorkingDirectory $projectRoot -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError $errLog -PassThru
 $url = "http://127.0.0.1:$port"
-for ($i = 0; $i -lt 30; $i++) {
-  Start-Sleep -Milliseconds 300
-  try { $health = Invoke-RestMethod "$url/api/health" -TimeoutSec 1; if ($health.ok -and $health.version -eq $expectedVersion -and $health.instance_id -eq $expectedInstanceId) { Write-Host "Clipping Studio $expectedVersion running at $url"; Start-Process $url; exit 0 } } catch { }
+for ($i = 0; $i -lt 40; $i++) {
+  Start-Sleep -Milliseconds 500
+  try { $health = Invoke-RestMethod "$url/api/health" -TimeoutSec 3; if ($health.ok -and $health.version -eq $expectedVersion -and $health.instance_id -eq $expectedInstanceId -and "$($health.port)" -eq "$port" -and (Test-RequiredRoutes $url)) { Write-Host "Clipping Studio $expectedVersion running at $url"; Start-Process $url; exit 0 } } catch { }
 }
 throw "Clipping Studio did not become ready. Check $log (PID $($process.Id))."
