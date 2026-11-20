@@ -194,16 +194,6 @@ The Generator now has a **Framing** choice: **Standard Center** preserves the es
 
 Smart Reframe is visual subject-aware only. It does not identify an active speaker, perform diarization, or make a semantic claim about who is talking. Analysis is bounded to 1 FPS, a maximum of 90 samples, and a maximum analysis-frame edge of 480 pixels. Crop movement is smoothed with a dead zone and maximum step; a substantial visual scene change may intentionally reposition the crop.
 
-This installation currently has no supported visual detector available. Consequently, selecting **Smart Reframe** uses the conservative centered crop and every generated clip reports **Smart Reframe unavailable — center crop used** with the reason recorded in job metadata. This is intentional and is not reported as tracking.
-
-To enable the optional local face detector, install only after approving the additional dependency:
-
-```powershell
-python -m pip install opencv-python
-```
-
-The module then uses OpenCV's bundled `haarcascade_frontalface_default.xml`; it does not download a model, upload media, require a GPU, or modify PATH. Haar detection is a lightweight face-position signal, not identity recognition or active-speaker detection. Review generated crops before publishing, especially for profiles, multiple people, fast cuts, rotation metadata, or footage without visible faces.
-
 ### Phase 8.1.2 local face-aware reframing
 
 Smart Reframe now uses the project-local `.venv` and `opencv-python==4.14.0.94` when available. The Windows launcher prefers `.venv\Scripts\python.exe`; it falls back to the system `python` only when no project venv exists. Install the approved local environment from the project root:
@@ -216,6 +206,12 @@ C:\Python314\python.exe -m venv .venv
 The planner uses OpenCV's bundled `haarcascade_frontalface_default.xml`, samples at a bounded rate (default 1 FPS, maximum 90 samples), analyzes frames at a maximum 480-pixel edge, rejects invalid face boxes, prefers large temporally consistent faces, limits movement between samples, and may reset affinity at a scene cut. It records `face_detected`, `tracking_applied`, `center_fallback`, face-sample/detection counts, and a reason in the clip framing plan. Missing OpenCV, a missing cascade, frame decode failure, or no reliable visible face uses Standard Center safely and is displayed as a fallback.
 
 Face-aware reframing follows a visible face only. It does **not** identify the active speaker, recognize identity, perform diarization, or guarantee that the most important person is selected. Review exports before publishing, especially for profiles, occlusions, multiple people, rapid edits, or footage with no faces.
+
+### Phase 8.2 multi-face tracking and active-speaker evidence limits
+
+Smart Reframe now forms temporary, clip-local face tracks using overlap, center-distance, and face-size consistency. It holds a selected subject through up to two missed samples, resets track association at detected scene cuts, and applies the existing crop smoothing and bounds checks. Job metadata records `face_track_count`, `subject_switches`, and the clip-relative crop trajectory.
+
+This is **not active-speaker identification**. The bundled Haar cascade supplies face rectangles only; it has no reliable mouth landmarks or identity features. FFmpeg loudness is deliberately not treated as voice activity or evidence that any visible person is speaking. Therefore Phase 8.2 persists `active_speaker_evidence.available: false` with a reason, keeps the UI labelled Face-Aware Smart Reframe, and uses face-aware or center fallback rather than pretending to select the speaker. A separate, validated local audio-visual active-speaker model and a real multi-person labelled evaluation set would be required before enabling an Active Speaker framing option.
 
 ## Phase 8.1.1 project structure
 

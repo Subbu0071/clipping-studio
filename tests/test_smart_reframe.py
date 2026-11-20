@@ -6,7 +6,9 @@ from types import SimpleNamespace
 from unittest import mock
 
 from clip_video import ClipError, create_clip, verify_output
-from smart_reframe import CropPoint, analyze_reframe, clamp_crop, crop_expression, crop_geometry, choose_subject, smooth_points, valid_detections, validate_plan
+from smart_reframe import (CropPoint, analyze_reframe, associate_face_tracks, clamp_crop,
+                           crop_expression, crop_geometry, choose_subject, select_primary_track,
+                           smooth_points, speech_activity_evidence, valid_detections, validate_plan)
 
 
 class SmartReframeGeometryTests(unittest.TestCase):
@@ -55,6 +57,23 @@ class SmartReframeGeometryTests(unittest.TestCase):
         self.assertTrue(cascade.is_file())
         self.assertFalse(cv2.CascadeClassifier(str(cascade)).empty())
 
+    def test_tracks_are_stable_through_multiple_faces_and_short_occlusion(self):
+        tracks, next_id = associate_face_tracks([], [(20, 30, 50, 50), (220, 30, 70, 70)], 320, 180)
+        self.assertEqual(len(tracks), 2)
+        selected = select_primary_track(tracks)
+        selected_id = selected["id"]
+        tracks, next_id = associate_face_tracks(tracks, [(24, 31, 50, 50), (224, 31, 70, 70)], 320, 180, next_id)
+        self.assertEqual(select_primary_track(tracks, selected_id)["id"], selected_id)
+        tracks, next_id = associate_face_tracks(tracks, [(28, 31, 50, 50)], 320, 180, next_id)
+        self.assertEqual(select_primary_track(tracks, selected_id)["id"], selected_id)
+
+    def test_invalid_boxes_and_scene_reset_do_not_preserve_identity(self):
+        tracks, next_id = associate_face_tracks([], [(20, 20, 40, 40), (-1, 2, 4, 4)], 320, 180)
+        self.assertEqual(len(tracks), 1)
+        original = tracks[0]["id"]
+        reset, _ = associate_face_tracks([], [(220, 20, 40, 40)], 320, 180, next_id)
+        self.assertNotEqual(reset[0]["id"], original)
+
 
 class SmartReframeIntegrationTests(unittest.TestCase):
     def setUp(self):
@@ -84,8 +103,14 @@ class SmartReframeIntegrationTests(unittest.TestCase):
         self.assertFalse(plan["face_detected"])
         self.assertFalse(plan["tracking_applied"])
         self.assertIn("unavailable", plan["reason"].lower())
+        self.assertFalse(plan["active_speaker_evidence"]["available"])
         self.assertLessEqual(len(plan["points"]), 4)
         validate_plan(plan)
+
+    def test_audio_presence_is_not_misrepresented_as_speech_evidence(self):
+        evidence = speech_activity_evidence(self.source)
+        self.assertFalse(evidence["available"])
+        self.assertIn("not treated as speech", evidence["reason"])
 
     def test_dynamic_crop_renders_a_time_aligned_trajectory_with_audio(self):
         output = self.root / "reframed.mp4"

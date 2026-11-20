@@ -9,7 +9,7 @@ class LauncherRegressionTests(unittest.TestCase):
 
     def test_launcher_requires_version_and_project_identity_before_reuse(self):
         launcher = Path("scripts/start_clipping_studio.ps1").read_text(encoding="utf-8")
-        self.assertIn("$expectedVersion = 'phase8.1.2'", launcher)
+        self.assertIn("$expectedVersion = 'phase8.2'", launcher)
         self.assertNotIn("phase7.5", launcher)
         self.assertIn("$expectedInstanceId", launcher)
         self.assertIn("$health.version -eq $expectedVersion -and $health.instance_id -eq $expectedInstanceId", launcher)

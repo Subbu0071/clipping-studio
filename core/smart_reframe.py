@@ -16,6 +16,7 @@ DEFAULT_SAMPLE_FPS = 1.0
 MAX_SAMPLES = 90
 MAX_HOLD_SAMPLES = 2
 MAX_ANALYSIS_EDGE = 480
+MAX_TRACK_MISSES = 2
 
 
 @dataclass(frozen=True)
@@ -80,6 +81,112 @@ def valid_detections(detections, width, height):
     return checked
 
 
+def box_iou(left, right):
+    """Intersection-over-union for two validated ``(x, y, w, h)`` boxes."""
+    lx, ly, lw, lh = left
+    rx, ry, rw, rh = right
+    overlap_w = max(0, min(lx + lw, rx + rw) - max(lx, rx))
+    overlap_h = max(0, min(ly + lh, ry + rh) - max(ly, ry))
+    union = lw * lh + rw * rh - overlap_w * overlap_h
+    return (overlap_w * overlap_h / union) if union else 0.0
+
+
+def _association_score(track_box, detection, diagonal):
+    """Return a conservative temporal-association score, or ``None``.
+
+    Haar detections have no identity embedding.  This intentionally uses only
+    local geometry, rejects large jumps/size changes, and never calls a track
+    an identified person.
+    """
+    tx, ty, tw, th = track_box
+    x, y, w, h = detection
+    distance = math.hypot((x + w / 2) - (tx + tw / 2), (y + h / 2) - (ty + th / 2))
+    ratio = max(w * h, tw * th) / max(1, min(w * h, tw * th))
+    overlap = box_iou(track_box, detection)
+    if ratio > 3.0 or (overlap < 0.03 and distance > diagonal * 0.22):
+        return None
+    return overlap * 2.0 - distance / max(1.0, diagonal) - 0.12 * math.log(ratio)
+
+
+def associate_face_tracks(tracks, detections, frame_width, frame_height, next_track_id=1):
+    """Associate face boxes with temporary clip-local tracks.
+
+    Returned tracks are plain dictionaries so they can be persisted or tested
+    without an OpenCV dependency.  A scene cut should pass an empty track list
+    to deliberately reset identity assumptions.
+    """
+    detections = valid_detections(detections, frame_width, frame_height)
+    diagonal = math.hypot(frame_width, frame_height)
+    candidates = []
+    for track_index, track in enumerate(tracks):
+        if track.get("misses", 0) > MAX_TRACK_MISSES:
+            continue
+        for detection_index, detection in enumerate(detections):
+            score = _association_score(track["box"], detection, diagonal)
+            if score is not None:
+                candidates.append((score, track_index, detection_index))
+    used_tracks, used_detections = set(), set()
+    matched = {}
+    for _score, track_index, detection_index in sorted(candidates, reverse=True):
+        if track_index in used_tracks or detection_index in used_detections:
+            continue
+        used_tracks.add(track_index)
+        used_detections.add(detection_index)
+        matched[track_index] = detections[detection_index]
+
+    updated = []
+    for index, track in enumerate(tracks):
+        copy = dict(track)
+        if index in matched:
+            copy["box"] = matched[index]
+            copy["hits"] = int(copy.get("hits", 0)) + 1
+            copy["misses"] = 0
+        else:
+            copy["misses"] = int(copy.get("misses", 0)) + 1
+        if copy["misses"] <= MAX_TRACK_MISSES:
+            updated.append(copy)
+    for index, detection in enumerate(detections):
+        if index not in used_detections:
+            updated.append({"id": next_track_id, "box": detection, "hits": 1, "misses": 0})
+            next_track_id += 1
+    return updated, next_track_id
+
+
+def select_primary_track(tracks, previous_track_id=None):
+    """Select a stable visual subject track, not an active speaker."""
+    visible = [track for track in tracks if track.get("misses", 0) == 0]
+    held_prior = next((track for track in tracks if track["id"] == previous_track_id and track.get("misses", 0) <= MAX_TRACK_MISSES), None)
+    if not visible:
+        return held_prior
+    if held_prior is not None and held_prior.get("misses", 0) > 0:
+        return held_prior
+    def score(track):
+        _x, _y, width, height = track["box"]
+        return width * height + int(track.get("hits", 0)) * 250
+    best = max(visible, key=lambda track: (score(track), -int(track["id"])))
+    prior = held_prior if held_prior and held_prior.get("misses", 0) == 0 else None
+    # Hysteresis avoids hopping to a slightly larger nearby face each sample.
+    if prior is not None and score(best) < score(prior) * 1.35:
+        return prior
+    return best
+
+
+def speech_activity_evidence(input_path):
+    """Report only evidence this dependency set can justify.
+
+    FFmpeg loudness statistics and a Haar face detector do not distinguish
+    speech from music/noise or identify which visible face speaks.  This
+    explicit result prevents an audio level from being misrepresented as VAD.
+    """
+    streams = probe_media(input_path).get("streams", [])
+    if not any(stream.get("codec_type") == "audio" for stream in streams):
+        return {"available": False, "reason": "No audio stream is available for speech analysis"}
+    return {
+        "available": False,
+        "reason": "No validated local voice-activity detector is configured; FFmpeg loudness is not treated as speech evidence",
+    }
+
+
 def smooth_points(points, max_step, dead_zone=8, scene_cuts=None):
     if not points:
         return []
@@ -136,13 +243,16 @@ def analyze_reframe(input_path, start, duration, sample_fps=DEFAULT_SAMPLE_FPS, 
     if not capture.isOpened():
         points = [CropPoint(time, center_x, center_y, 0.0) for time in times]
         return _plan(width, height, crop_w, crop_h, points, "center_fallback", "Could not decode source frames")
-    previous = None
     previous_gray = None
     scene_cuts = []
     points = []
     detected_samples = 0
     detected_faces = 0
     misses = 0
+    tracks = []
+    next_track_id = 1
+    selected_track_id = None
+    subject_switches = 0
     try:
         for time in times:
             capture.set(cv2.CAP_PROP_POS_MSEC, (start + time) * 1000)
@@ -163,12 +273,19 @@ def analyze_reframe(input_path, start, duration, sample_fps=DEFAULT_SAMPLE_FPS, 
             faces = valid_detections(cascade.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=5, minSize=(28, 28)), analysis.shape[1], analysis.shape[0])
             detected_faces += len(faces)
             if scene_cut:
-                previous = None
-            chosen = choose_subject(faces, previous)
-            if chosen:
+                tracks = []
+                selected_track_id = None
+            tracks, next_track_id = associate_face_tracks(
+                tracks, faces, analysis.shape[1], analysis.shape[0], next_track_id
+            )
+            chosen_track = select_primary_track(tracks, selected_track_id)
+            if chosen_track:
                 detected_samples += 1
                 misses = 0
-                x, y, w, h = chosen; previous = chosen
+                if selected_track_id is not None and chosen_track["id"] != selected_track_id:
+                    subject_switches += 1
+                selected_track_id = chosen_track["id"]
+                x, y, w, h = chosen_track["box"]
                 cx = int((x + w / 2) / scale); cy = int((y + h / 2) / scale)
                 px, py = clamp_crop(cx - crop_w // 2, cy - crop_h // 2, crop_w, crop_h, width, height)
                 points.append(CropPoint(time, px, py, 1.0))
@@ -188,11 +305,22 @@ def analyze_reframe(input_path, start, duration, sample_fps=DEFAULT_SAMPLE_FPS, 
         face_samples=detected_samples,
         face_detections=detected_faces,
         scene_cuts=len(scene_cuts),
+        face_track_count=next_track_id - 1,
+        selected_track_id=selected_track_id,
+        subject_switches=subject_switches,
+        speech_evidence=speech_activity_evidence(input_path),
     )
 
 
-def _plan(width, height, crop_w, crop_h, points, mode, reason, face_samples=0, face_detections=0, scene_cuts=0):
+def _plan(
+    width, height, crop_w, crop_h, points, mode, reason, face_samples=0,
+    face_detections=0, scene_cuts=0, face_track_count=0, selected_track_id=None,
+    subject_switches=0, speech_evidence=None,
+):
     fallback = mode == "center_fallback"
+    speaker_reason = (speech_evidence or {}).get(
+        "reason", "Visual face tracking does not establish who is speaking"
+    )
     return {
         "mode": mode,
         "fallback": fallback,
@@ -201,8 +329,15 @@ def _plan(width, height, crop_w, crop_h, points, mode, reason, face_samples=0, f
         "face_detected": face_samples > 0,
         "face_samples": int(face_samples),
         "face_detections": int(face_detections),
+        "face_track_count": int(face_track_count),
+        "selected_track_id": selected_track_id,
+        "subject_switches": int(subject_switches),
         "scene_cuts": int(scene_cuts),
         "reason": reason,
+        "active_speaker_evidence": {
+            "available": False,
+            "reason": speaker_reason,
+        },
         "source_width": width,
         "source_height": height,
         "crop_width": crop_w,

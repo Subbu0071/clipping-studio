@@ -27,7 +27,7 @@ from core.smart_reframe import analyze_reframe
 
 
 ROOT = Path(__file__).resolve().parents[1]
-APP_VERSION = "phase8.1.2"
+APP_VERSION = "phase8.2"
 APP_INSTANCE_ID = hashlib.sha256(str(ROOT.resolve()).lower().encode("utf-8")).hexdigest()[:16]
 VIDEO_EXTENSIONS = {".avi", ".m4v", ".mkv", ".mov", ".mp4", ".webm"}
 
@@ -223,6 +223,9 @@ class JobManager:
                     "center_fallback": bool((entry.get("framing") or {}).get("center_fallback", False)),
                     "face_samples": int((entry.get("framing") or {}).get("face_samples", 0)),
                     "face_detections": int((entry.get("framing") or {}).get("face_detections", 0)),
+                    "face_track_count": int((entry.get("framing") or {}).get("face_track_count", 0)),
+                    "subject_switches": int((entry.get("framing") or {}).get("subject_switches", 0)),
+                    "active_speaker_evidence": (entry.get("framing") or {}).get("active_speaker_evidence"),
                 }
                 if transcript:
                     caption_dir.mkdir(exist_ok=True)
@@ -466,7 +469,7 @@ def create_app(test_config=None):
             for index, entry in enumerate(edited_manifest):
                 clip_path = safe_child(edited_dir, entry["filename"])
                 framing = entry.get("framing") or {}
-                clips.append({**entry, **metadata_summary(clip_path), "media_url": f"/media/{job_id}/{edited_dir.name}/{entry['filename']}", "framing_mode": framing.get("mode", "center_crop"), "framing_fallback": bool(framing.get("fallback", False)), "framing_reason": framing.get("reason"), "face_detected": bool(framing.get("face_detected", False)), "tracking_applied": bool(framing.get("tracking_applied", False)), "center_fallback": bool(framing.get("center_fallback", False)), "face_samples": int(framing.get("face_samples", 0)), "face_detections": int(framing.get("face_detections", 0))})
+                clips.append({**entry, **metadata_summary(clip_path), "media_url": f"/media/{job_id}/{edited_dir.name}/{entry['filename']}", "framing_mode": framing.get("mode", "center_crop"), "framing_fallback": bool(framing.get("fallback", False)), "framing_reason": framing.get("reason"), "face_detected": bool(framing.get("face_detected", False)), "tracking_applied": bool(framing.get("tracking_applied", False)), "center_fallback": bool(framing.get("center_fallback", False)), "face_samples": int(framing.get("face_samples", 0)), "face_detections": int(framing.get("face_detections", 0)), "face_track_count": int(framing.get("face_track_count", 0)), "subject_switches": int(framing.get("subject_switches", 0)), "active_speaker_evidence": framing.get("active_speaker_evidence")})
             records = list(snapshot.get("export_records") or [])
             records.append({"kind": "boundary-edit", "created_at": utc_now(), "directory": edited_dir.name, "filenames": [entry["filename"] for entry in edited_manifest]})
             app.job_manager._update(job_id, export_records=records)

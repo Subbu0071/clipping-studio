@@ -72,8 +72,9 @@
       const clip = state.clips[index];
       const status = document.createElement("span");
       status.className = "framing-status";
+      const speakerEvidence = clip.active_speaker_evidence;
       status.textContent = clip.tracking_applied
-        ? `Face-aware Smart Reframe — ${clip.face_samples || 0} sampled face frames (not active-speaker detection)`
+        ? `Face-aware Smart Reframe — ${clip.face_samples || 0} sampled face frames${speakerEvidence?.available ? "" : "; active-speaker evidence unavailable"}`
         : clip.framing_fallback
         ? "Smart Reframe unavailable — center crop used"
         : "Standard center crop";

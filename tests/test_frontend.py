@@ -20,6 +20,7 @@ class FrontendSmokeTests(unittest.TestCase):
         self.assertIn("verifyMarkup", script)
         self.assertIn("missing", script)
         self.assertIn("framing_mode", script)
+        self.assertIn("active-speaker evidence unavailable", script)
         self.assertIn("ensureFramingControl", script)
 
     def test_assets_and_health_report_the_same_version(self):
