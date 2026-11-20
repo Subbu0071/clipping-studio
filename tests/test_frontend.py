@@ -5,6 +5,10 @@ from app import APP_INSTANCE_ID, APP_VERSION, create_app
 
 
 class FrontendSmokeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.script = (Path(__file__).resolve().parents[1] / "web" / "static" / "js" / "app.js").read_text(encoding="utf-8")
+
     def test_template_and_script_share_required_initialization_elements(self):
         app = create_app({"TESTING": True})
         html = app.test_client().get("/").get_data(as_text=True)
@@ -16,12 +20,26 @@ class FrontendSmokeTests(unittest.TestCase):
         self.assertIn("/static/css/styles.css", html)
         self.assertIn("/static/css/reframe.css", html)
         self.assertIn("/static/js/app.js", html)
-        script = (Path(__file__).resolve().parents[1] / "web" / "static" / "js" / "app.js").read_text(encoding="utf-8")
+        script = self.script
         self.assertIn("verifyMarkup", script)
         self.assertIn("missing", script)
         self.assertIn("framing_mode", script)
         self.assertIn("active-speaker evidence unavailable", script)
         self.assertIn("ensureFramingControl", script)
+
+    def test_startup_defaults_to_dashboard_and_restores_completed_job_silently(self):
+        self.assertIn('ensureFramingControl(); showView("dashboard"); loadWorkspace();', self.script)
+        self.assertNotIn('if (location.hash) showView', self.script)
+        self.assertIn('if (preferred) await openJob(preferred.id, false);', self.script)
+        self.assertIn('function completeJob(job, navigate = true)', self.script)
+        self.assertIn('if (navigate) showView("editor")', self.script)
+
+    def test_explicit_project_open_and_sidebar_navigation_still_select_views(self):
+        self.assertIn('async function openJob(id, navigate = true)', self.script)
+        self.assertIn('completeJob(job, navigate)', self.script)
+        self.assertIn('button.dataset.section === name', self.script)
+        self.assertIn('button.classList.toggle("active", button.dataset.section === name)', self.script)
+        self.assertIn('showView(button.dataset.section)', self.script)
 
     def test_assets_and_health_report_the_same_version(self):
         app = create_app({"TESTING": True})

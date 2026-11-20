@@ -103,9 +103,9 @@
     finally { button.disabled = false; }
   }
 
-  function completeJob(job) {
+  function completeJob(job, navigate = true) {
     stopPolling(); rememberJob(job.id);
-    if (job.status === "complete") { renderEditor(job.clips); text("#job-status", "Completed"); diag("submit", "complete"); showView("editor"); }
+    if (job.status === "complete") { renderEditor(job.clips); text("#job-status", "Completed"); diag("submit", "complete"); if (navigate) showView("editor"); }
     else { text("#job-status", statusLabel(job)); diag("submit", job.status); diag("error", job.error || job.stage); }
     $("#generate-button").disabled = false;
     $("#processing-bar")?.classList.add("hidden");
@@ -123,7 +123,7 @@
     poll(); state.polling = setInterval(poll, 800);
   }
 
-  async function openJob(id) { try { const { job } = await api(`/api/jobs/${id}`); terminal.has(job.status) ? completeJob(job) : pollJob(id); } catch (error) { showError(error.message); } }
+  async function openJob(id, navigate = true) { try { const { job } = await api(`/api/jobs/${id}`); terminal.has(job.status) ? completeJob(job, navigate) : pollJob(id); } catch (error) { showError(error.message); } }
   async function retryJob(id) { try { const { job } = await api(`/api/jobs/${id}/retry`, { method:"POST" }); pollJob(job.id); } catch (error) { showError(error.message); } }
 
   async function submitJob(event) {
@@ -155,7 +155,7 @@
       text("#setting-version", health.version); text("#setting-server", `127.0.0.1:${settings.port}`); text("#setting-storage", `${state.jobs.length} projects`); text("#setting-ffmpeg", settings.ffmpeg ? "Available" : "Unavailable"); text("#setting-ffprobe", settings.ffprobe ? "Available" : "Unavailable"); text("#setting-whisper", settings.whisper_cpp ? "Available" : "Not configured");
       diag("health", `ok ${health.version}`); renderProjects(); renderVideos(videosData.videos);
       const remembered = localStorage.getItem("clipping-studio.latest-job"); const preferred = state.jobs.find((job) => job.id === remembered && job.status === "complete") || state.jobs.find((job) => job.status === "complete");
-      if (preferred) await openJob(preferred.id);
+      if (preferred) await openJob(preferred.id, false);
     } catch (error) { diag("health", "unavailable"); showError(error.message); }
   }
 
@@ -179,7 +179,7 @@
     $$(".library-tab").forEach((button) => button.addEventListener("click", () => { $$(".library-tab").forEach((tab) => tab.classList.remove("active")); button.classList.add("active"); $("#library-projects").classList.toggle("hidden", button.dataset.libraryTab !== "projects"); $("#library-videos").classList.toggle("hidden", button.dataset.libraryTab !== "videos"); }));
     $("#job-form").addEventListener("submit", submitJob); $("#export-edits").addEventListener("click", exportEdits); $("#refresh-button").addEventListener("click", () => { stopPolling(); loadWorkspace(); });
     $("#file-input").addEventListener("change", (event) => { if (event.target.files[0]) text("#file-label", event.target.files[0].name); });
-    ensureFramingControl(); if (location.hash) showView(location.hash.slice(1)); loadWorkspace();
+    ensureFramingControl(); showView("dashboard"); loadWorkspace();
   }
   init();
 })();
