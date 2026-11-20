@@ -30,7 +30,7 @@ class FrontendSmokeTests(unittest.TestCase):
         self.assertIn("layout_mode", script)
 
     def test_startup_defaults_to_dashboard_and_restores_completed_job_silently(self):
-        self.assertIn('ensureFramingControl(); ensureLayoutControl(); showView("dashboard"); loadWorkspace();', self.script)
+        self.assertIn('ensureFramingControl(); ensureLayoutControl(); ensureTrashView(); showView("dashboard"); loadWorkspace();', self.script)
         self.assertNotIn('if (location.hash) showView', self.script)
         self.assertIn('if (preferred) await openJob(preferred.id, false);', self.script)
         self.assertIn('function completeJob(job, navigate = true)', self.script)

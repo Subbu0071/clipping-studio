@@ -1,0 +1,223 @@
+"""Recoverable trash for generated job media.
+
+Only server-discovered generated clips are eligible. Managed source videos are
+intentionally excluded because they may be shared by multiple projects.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import tempfile
+import threading
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+from core.clip_video import ClipError
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class TrashStorage:
+    def __init__(self, app):
+        self.app = app
+        self.root = (Path(app.config["JOB_DIR"]).resolve().parent / "trash").resolve()
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.journal = self.root / "operations.json"
+        self.lock = threading.RLock()
+        self._reconcile()
+
+    def _write_json(self, path, value):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(prefix=".trash-", suffix=".tmp", dir=str(path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                json.dump(value, handle, ensure_ascii=False, indent=2)
+                handle.write("\n"); handle.flush(); os.fsync(handle.fileno())
+            os.replace(name, path)
+        finally:
+            Path(name).unlink(missing_ok=True)
+
+    def _records(self):
+        records = []
+        for path in self.root.glob("*/record.json"):
+            try:
+                item = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(item, dict) and item.get("state") == "trashed":
+                    records.append(item)
+            except (OSError, ValueError, TypeError):
+                continue
+        return sorted(records, key=lambda item: item.get("deleted_at", ""), reverse=True)
+
+    @staticmethod
+    def _public(item):
+        return {k: v for k, v in item.items() if k not in {"path", "trash_path", "related_paths", "related_trash_paths", "_related_paths"}}
+
+    def _managed(self, path, allow_missing=False):
+        candidate = Path(path)
+        if not candidate.is_absolute():
+            raise ClipError("Managed paths must be absolute")
+        candidate = candidate.resolve(strict=False)
+        roots = [Path(self.app.config["JOB_DIR"]).resolve(), Path(self.app.config["METADATA_DIR"]).resolve(), self.root]
+        if not any(candidate == root or root in candidate.parents for root in roots):
+            raise ClipError("Path is outside generated application storage")
+        if not allow_missing and not candidate.is_file():
+            raise ClipError("Managed file is missing")
+        if candidate.is_symlink() or (candidate.exists() and getattr(candidate.stat(), "st_file_attributes", 0) & 0x400):
+            raise ClipError("Links and reparse points cannot be trashed")
+        return candidate
+
+    def _item_id(self, job_id, filename):
+        return hashlib.sha256(f"clip:{job_id}:{filename}".encode()).hexdigest()[:32]
+
+    def inventory(self):
+        items = []
+        for job in self.app.job_manager.all_jobs():
+            if job.get("status") in {"queued", "running"}:
+                continue
+            for clip in job.get("clips", []):
+                if clip.get("trashed"):
+                    continue
+                filename = clip.get("filename")
+                if not filename or Path(filename).name != filename:
+                    continue
+                path = Path(self.app.config["JOB_DIR"]) / job["id"] / "clips" / filename
+                try:
+                    path = self._managed(path)
+                except ClipError:
+                    continue
+                related = []
+                stem = Path(filename).stem
+                for directory, pattern in ((path.parent.parent / "captions", f"{stem}*"), (path.parent.parent / "thumbs", f"*")):
+                    if directory.is_dir():
+                        related.extend(p for p in directory.glob(pattern) if p.is_file() and not p.is_symlink())
+                items.append({"id": self._item_id(job["id"], filename), "type": "generated_reel", "job_id": job["id"], "filename": filename, "path": str(path), "_related_paths": [str(p) for p in related], "size": sum(p.stat().st_size for p in [path, *related]), "related_count": len(related), "state": "active"})
+        return items
+
+    def list_trash(self):
+        return [self._public(item) for item in self._records()]
+
+    def _find_active(self, item_id):
+        return next((item for item in self.inventory() if item["id"] == item_id), None)
+
+    def move_to_trash(self, item_id):
+        with self.lock:
+            item = self._find_active(item_id)
+            if not item:
+                raise ClipError("Generated reel was not found or is already in Trash")
+            job = self.app.job_manager.snapshot(item["job_id"])
+            if not job or job.get("status") in {"queued", "running"}:
+                raise ClipError("Cannot trash media from an active job")
+            source = self._managed(item["path"])
+            trash_id = uuid.uuid4().hex
+            destination = self.root / trash_id / "payload" / item["filename"]
+            record = {**item, "trash_id": trash_id, "state": "moving", "deleted_at": _now(), "trash_path": str(destination), "related_trash_paths": []}
+            record["related_paths"] = item.get("_related_paths", [])
+            record.pop("_related_paths", None)
+            self._write_json(self.root / trash_id / "record.json", record)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(source), str(destination))
+            for related_name, related_path in enumerate(item.get("_related_paths", [])):
+                related_source = self._managed(related_path)
+                related_destination = destination.parent / "related" / f"{related_name:03d}-{Path(related_path).name}"
+                related_destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(related_source), str(related_destination))
+                record["related_trash_paths"].append(str(related_destination))
+            record["state"] = "trashed"
+            self._write_json(self.root / trash_id / "record.json", record)
+            self.app.job_manager._update(item["job_id"], clips=[{**clip, "trashed": True} if clip.get("filename") == item["filename"] else clip for clip in job.get("clips", [])])
+            return self._public(record)
+
+    def restore_from_trash(self, trash_id):
+        with self.lock:
+            record = self._record(trash_id)
+            if record.get("state") != "trashed":
+                raise ClipError("Trash item is not restorable")
+            destination = self._managed(record["path"], allow_missing=True)
+            source = Path(record["trash_path"]).resolve()
+            if destination.exists():
+                raise ClipError("Restore conflict: generated filename already exists")
+            if not source.is_file() or source.is_symlink():
+                raise ClipError("Trash payload is missing or unsafe")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(source), str(destination))
+            for related_source_text in record.get("related_trash_paths", []):
+                related_source = Path(related_source_text).resolve()
+                if not related_source.is_file() or related_source.is_symlink():
+                    continue
+                original = Path(record.get("related_paths", [])[record.get("related_trash_paths", []).index(related_source_text)])
+                related_destination = self._managed(original, allow_missing=True)
+                if related_destination.exists():
+                    raise ClipError("Restore conflict: related caption or preview exists")
+                related_destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(related_source), str(related_destination))
+            record["state"] = "restored"; record["restored_at"] = _now()
+            self._write_json(self.root / trash_id / "record.json", record)
+            job = self.app.job_manager.snapshot(record["job_id"])
+            if job:
+                self.app.job_manager._update(record["job_id"], clips=[{**clip, "trashed": False} if clip.get("filename") == record["filename"] else clip for clip in job.get("clips", [])])
+            return self._public(record)
+
+    def permanently_delete(self, trash_id, confirmed=False):
+        if not confirmed:
+            raise ClipError("Permanent delete requires explicit confirmation")
+        with self.lock:
+            record = self._record(trash_id)
+            if record.get("state") != "trashed":
+                raise ClipError("Trash item is not available for permanent deletion")
+            source = Path(record["trash_path"]).resolve()
+            if source.exists():
+                self._managed(source)
+                source.unlink()
+            record["state"] = "deleted"; record["deleted_permanently_at"] = _now()
+            self._write_json(self.root / trash_id / "record.json", record)
+            return {"trash_id": trash_id, "state": "deleted", "reclaimed_bytes": int(record.get("size", 0))}
+
+    def empty_trash(self, confirmed=False):
+        if not confirmed:
+            raise ClipError("Empty Trash requires explicit confirmation")
+        results = []
+        for record in self._records():
+            try: results.append(self.permanently_delete(record["trash_id"], True))
+            except ClipError as exc: results.append({"trash_id": record.get("trash_id"), "error": str(exc)})
+        return results
+
+    def storage_summary(self):
+        roots = {"source_video_storage": Path(self.app.config["INPUT_DIR"]).resolve(), "generated_reel_storage": Path(self.app.config["JOB_DIR"]).resolve(), "project_metadata_storage": Path(self.app.config["METADATA_DIR"]).resolve()}
+        sizes = {}
+        for key, root in roots.items():
+            total = 0
+            if root.is_dir():
+                for path in root.rglob("*"):
+                    if path.is_file() and not path.is_symlink():
+                        try: total += path.stat().st_size
+                        except OSError: pass
+            sizes[key] = total
+        trash = sum(int(item.get("size", 0)) for item in self._records())
+        sizes["trash_storage"] = trash
+        sizes["total_managed_storage"] = sum(sizes.values())
+        sizes["potentially_reclaimable_trash"] = trash
+        return sizes
+
+    def _record(self, trash_id):
+        if not isinstance(trash_id, str) or len(trash_id) != 32 or any(c not in "0123456789abcdef" for c in trash_id):
+            raise ClipError("Invalid Trash identifier")
+        path = self.root / trash_id / "record.json"
+        if not path.is_file(): raise ClipError("Trash item was not found")
+        try: return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc: raise ClipError("Trash metadata is invalid") from exc
+
+    def _reconcile(self):
+        # Preserve uncertain interrupted moves for manual recovery.
+        for path in self.root.glob("*/record.json"):
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+                if record.get("state") == "moving":
+                    record["state"] = "recovery_required"
+                    self._write_json(path, record)
+            except (OSError, ValueError, TypeError):
+                continue

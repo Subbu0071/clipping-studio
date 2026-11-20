@@ -82,7 +82,19 @@
     });
     $$(".caption-toggle").forEach((button) => button.addEventListener("click", () => toggleCaptions(button)));
     $$('[data-caption]').forEach((button) => button.addEventListener("click", () => exportCaptions(button.dataset.caption, button)));
+    $$(".clip-card").forEach((card, index) => { const id = state.clips[index]?.trash_item_id; if (id) { const button = document.createElement("button"); button.className = "caption-button"; button.textContent = "Move to Trash"; button.addEventListener("click", () => moveToTrash(id)); card.querySelector(".clip-info")?.append(button); } });
   }
+
+  function ensureTrashView() {
+    if ($("#view-trash")) return;
+    const nav = $(".nav"); const button = document.createElement("button"); button.className = "nav-item"; button.dataset.section = "trash"; button.textContent = "Trash"; nav.append(button);
+    const view = document.createElement("section"); view.className = "view"; view.id = "view-trash"; view.innerHTML = '<div class="section-heading"><div><span class="eyebrow">RECOVERABLE STORAGE</span><h2>Trash</h2><p>Generated reels can be restored. Original source videos are protected.</p></div><button class="text-button" id="empty-trash-button">Empty Trash</button></div><div class="surface-panel"><p id="trash-summary">Checking storage…</p><div id="trash-items" class="library-grid"></div></div>';
+    $(".main-content").insertBefore(view, $(".diagnostic-panel")); button.addEventListener("click", () => showView("trash")); $("#empty-trash-button").addEventListener("click", () => confirmAction("Empty Trash? This permanently deletes all trashed generated reels.", () => api("/api/trash/empty", { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({confirmed:true}) }).then(loadTrash)));
+  }
+
+  async function loadTrash() { try { const [trash, summary] = await Promise.all([api("/api/trash"), api("/api/storage/summary")]); text("#trash-summary", `Trash: ${trash.items.length} item(s) · ${Math.round((summary.trash_storage || 0) / 1024)} KB`); html("#trash-items", trash.items.map(item => `<article class="library-card"><span class="eyebrow">TRASHED REEL</span><h3>${escape(item.filename)}</h3><p>${Math.round(item.size / 1024)} KB · ${escape(item.deleted_at || "")}</p><button class="text-button" data-restore-trash="${item.trash_id}">Restore</button><button class="text-button" data-delete-trash="${item.trash_id}">Permanent Delete</button></article>`).join("") || '<div class="activity-empty">Trash is empty.</div>'); $$("[data-restore-trash]").forEach(b => b.addEventListener("click", () => api("/api/trash/restore", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({trash_id:b.dataset.restoreTrash})}).then(loadTrash).catch(e=>showError(e.message)))); $$("[data-delete-trash]").forEach(b => b.addEventListener("click", () => confirmAction("Permanently delete this generated reel?", () => api("/api/trash/permanent-delete", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({trash_id:b.dataset.deleteTrash,confirmed:true})}).then(loadTrash)))); } catch (error) { showError(error.message); } }
+  function confirmAction(message, action) { const dialog = document.createElement("dialog"); dialog.innerHTML = `<form method="dialog"><p>${escape(message)}</p><button value="cancel">Cancel</button><button value="confirm">Confirm</button></form>`; document.body.append(dialog); dialog.addEventListener("close", () => { const confirmed = dialog.returnValue === "confirm"; dialog.remove(); if (confirmed) action().catch(error => showError(error.message)); }); dialog.showModal(); }
+  function moveToTrash(itemId) { confirmAction("Move this generated reel to Trash?", () => api("/api/trash/move", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({item_id:itemId})}).then(loadWorkspace).then(loadTrash)); }
 
   function toggleCaptions(button) {
     const video = $$(".clip-card video")[Number(button.dataset.index)];
@@ -153,7 +165,7 @@
       state.jobs = jobsData.jobs || [];
       text("#sidebar-version", health.version); text("#stat-projects", state.jobs.length); text("#stat-videos", videosData.videos.length); text("#stat-clips", state.jobs.reduce((sum, job) => sum + (job.clips?.length || 0), 0)); text("#stat-health", "Online"); text("#stat-engine", `${health.version} · local`); text("#disk-status", `${Math.round(health.free_bytes / 1073741824)} GB free`);
       text("#setting-version", health.version); text("#setting-server", `127.0.0.1:${settings.port}`); text("#setting-storage", `${state.jobs.length} projects`); text("#setting-ffmpeg", settings.ffmpeg ? "Available" : "Unavailable"); text("#setting-ffprobe", settings.ffprobe ? "Available" : "Unavailable"); text("#setting-whisper", settings.whisper_cpp ? "Available" : "Not configured");
-      diag("health", `ok ${health.version}`); renderProjects(); renderVideos(videosData.videos);
+      diag("health", `ok ${health.version}`); renderProjects(); renderVideos(videosData.videos); loadTrash();
       const remembered = localStorage.getItem("clipping-studio.latest-job"); const preferred = state.jobs.find((job) => job.id === remembered && job.status === "complete") || state.jobs.find((job) => job.status === "complete");
       if (preferred) await openJob(preferred.id, false);
     } catch (error) { diag("health", "unavailable"); showError(error.message); }
@@ -191,7 +203,7 @@
     $$(".library-tab").forEach((button) => button.addEventListener("click", () => { $$(".library-tab").forEach((tab) => tab.classList.remove("active")); button.classList.add("active"); $("#library-projects").classList.toggle("hidden", button.dataset.libraryTab !== "projects"); $("#library-videos").classList.toggle("hidden", button.dataset.libraryTab !== "videos"); }));
     $("#job-form").addEventListener("submit", submitJob); $("#export-edits").addEventListener("click", exportEdits); $("#refresh-button").addEventListener("click", () => { stopPolling(); loadWorkspace(); });
     $("#file-input").addEventListener("change", (event) => { if (event.target.files[0]) text("#file-label", event.target.files[0].name); });
-    ensureFramingControl(); ensureLayoutControl(); showView("dashboard"); loadWorkspace();
+    ensureFramingControl(); ensureLayoutControl(); ensureTrashView(); showView("dashboard"); loadWorkspace();
   }
   init();
 })();

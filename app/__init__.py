@@ -23,6 +23,7 @@ from services.import_video import import_local, download_url, validate_video
 from core.batch_clips import run_batch
 from services.subtitles import write_srt, write_ass, write_vtt, burn_subtitles, transcript_captions, validate_style
 from storage.job_storage import JobStore, SCHEMA_VERSION
+from storage.trash_storage import TrashStorage
 from core.smart_reframe import analyze_reframe
 from core.layouts import analyze_layout, validate_layout_mode
 
@@ -236,6 +237,7 @@ class JobManager:
                     "layout_requested": (entry.get("layout") or {}).get("requested_mode", "solo_focus"),
                     "layout_fallback": bool((entry.get("layout") or {}).get("fallback", False)),
                     "layout_reason": (entry.get("layout") or {}).get("reason"),
+                    "trash_item_id": self.app.trash_storage._item_id(job_id, entry["filename"]),
                 }
                 if transcript:
                     caption_dir.mkdir(exist_ok=True)
@@ -308,6 +310,7 @@ def create_app(test_config=None):
     app.config["METADATA_DIR"].mkdir(parents=True, exist_ok=True)
     app.config["STAGING_DIR"].mkdir(parents=True, exist_ok=True)
     app.job_manager = JobManager(app)
+    app.trash_storage = TrashStorage(app)
 
     @app.errorhandler(RequestEntityTooLarge)
     def too_large(_error):
@@ -404,6 +407,48 @@ def create_app(test_config=None):
     def jobs():
         return jsonify({"jobs": [public_job(job) for job in app.job_manager.all_jobs()]})
 
+    @app.get("/api/storage/summary")
+    def storage_summary():
+        return jsonify(app.trash_storage.storage_summary())
+
+    @app.get("/api/trash")
+    def trash_list():
+        return jsonify({"items": app.trash_storage.list_trash()})
+
+    @app.post("/api/trash/move")
+    def trash_move():
+        payload = request.get_json(silent=True) or {}
+        ids = payload.get("item_ids", [payload.get("item_id")])
+        if not isinstance(ids, list) or not ids or any(not isinstance(item, str) for item in ids):
+            return jsonify({"error": "Provide generated reel item IDs"}), 400
+        results = []
+        for item_id in dict.fromkeys(ids):
+            try: results.append({"item_id": item_id, "ok": True, "item": app.trash_storage.move_to_trash(item_id)})
+            except (ClipError, OSError) as exc: results.append({"item_id": item_id, "ok": False, "error": str(exc)})
+        return jsonify({"results": results}), (200 if all(item["ok"] for item in results) else 207)
+
+    @app.post("/api/trash/restore")
+    def trash_restore():
+        payload = request.get_json(silent=True) or {}
+        try: return jsonify({"item": app.trash_storage.restore_from_trash(payload.get("trash_id", ""))})
+        except (ClipError, OSError) as exc: return jsonify({"error": str(exc)}), 409
+
+    @app.post("/api/trash/permanent-delete")
+    def trash_delete():
+        payload = request.get_json(silent=True) or {}
+        if payload.get("confirmed") is not True:
+            return jsonify({"error": "Permanent delete requires confirmed=true"}), 400
+        try: return jsonify(app.trash_storage.permanently_delete(payload.get("trash_id", ""), True))
+        except (ClipError, OSError) as exc: return jsonify({"error": str(exc)}), 409
+
+    @app.post("/api/trash/empty")
+    def trash_empty():
+        payload = request.get_json(silent=True) or {}
+        if payload.get("confirmed") is not True:
+            return jsonify({"error": "Empty Trash requires confirmed=true"}), 400
+        try: return jsonify({"results": app.trash_storage.empty_trash(True)})
+        except (ClipError, OSError) as exc: return jsonify({"error": str(exc)}), 409
+
     @app.get("/api/jobs/<job_id>")
     def job(job_id):
         snapshot = app.job_manager.snapshot(job_id)
@@ -484,7 +529,7 @@ def create_app(test_config=None):
                 clip_path = safe_child(edited_dir, entry["filename"])
                 framing = entry.get("framing") or {}
                 layout = entry.get("layout") or {}
-                clips.append({**entry, **metadata_summary(clip_path), "media_url": f"/media/{job_id}/{edited_dir.name}/{entry['filename']}", "framing_mode": framing.get("mode", "center_crop"), "framing_fallback": bool(framing.get("fallback", False)), "framing_reason": framing.get("reason"), "face_detected": bool(framing.get("face_detected", False)), "tracking_applied": bool(framing.get("tracking_applied", False)), "center_fallback": bool(framing.get("center_fallback", False)), "face_samples": int(framing.get("face_samples", 0)), "face_detections": int(framing.get("face_detections", 0)), "face_track_count": int(framing.get("face_track_count", 0)), "subject_switches": int(framing.get("subject_switches", 0)), "active_speaker_evidence": framing.get("active_speaker_evidence"), "layout_mode": layout.get("mode", "solo_focus"), "layout_requested": layout.get("requested_mode", "solo_focus"), "layout_fallback": bool(layout.get("fallback", False)), "layout_reason": layout.get("reason")})
+                clips.append({**entry, **metadata_summary(clip_path), "trash_item_id": app.trash_storage._item_id(job_id, entry["filename"]), "media_url": f"/media/{job_id}/{edited_dir.name}/{entry['filename']}", "framing_mode": framing.get("mode", "center_crop"), "framing_fallback": bool(framing.get("fallback", False)), "framing_reason": framing.get("reason"), "face_detected": bool(framing.get("face_detected", False)), "tracking_applied": bool(framing.get("tracking_applied", False)), "center_fallback": bool(framing.get("center_fallback", False)), "face_samples": int(framing.get("face_samples", 0)), "face_detections": int(framing.get("face_detections", 0)), "face_track_count": int(framing.get("face_track_count", 0)), "subject_switches": int(framing.get("subject_switches", 0)), "active_speaker_evidence": framing.get("active_speaker_evidence"), "layout_mode": layout.get("mode", "solo_focus"), "layout_requested": layout.get("requested_mode", "solo_focus"), "layout_fallback": bool(layout.get("fallback", False)), "layout_reason": layout.get("reason")})
             records = list(snapshot.get("export_records") or [])
             records.append({"kind": "boundary-edit", "created_at": utc_now(), "directory": edited_dir.name, "filenames": [entry["filename"] for entry in edited_manifest]})
             app.job_manager._update(job_id, export_records=records)
@@ -496,6 +541,9 @@ def create_app(test_config=None):
     def media(job_id, relative_path):
         job_dir = safe_child(app.config["JOB_DIR"], job_id)
         file_path = safe_child(job_dir, relative_path)
+        snapshot = app.job_manager.snapshot(job_id)
+        if snapshot and any(clip.get("trashed") and clip.get("filename") == Path(relative_path).name for clip in snapshot.get("clips", [])):
+            return jsonify({"error": "Media is in Trash"}), 404
         if not file_path.is_file() or file_path.suffix.lower() not in {".mp4", ".jpg", ".srt", ".ass", ".vtt"}:
             return jsonify({"error": "Media not found"}), 404
         return send_from_directory(job_dir, relative_path, as_attachment=False)
