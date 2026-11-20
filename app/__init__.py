@@ -28,6 +28,7 @@ from core.smart_reframe import analyze_reframe
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_VERSION = "phase8.1"
+APP_INSTANCE_ID = hashlib.sha256(str(ROOT.resolve()).lower().encode("utf-8")).hexdigest()[:16]
 VIDEO_EXTENSIONS = {".avi", ".m4v", ".mkv", ".mov", ".mp4", ".webm"}
 
 
@@ -313,7 +314,7 @@ def create_app(test_config=None):
     @app.get("/api/health")
     def health():
         usage = shutil.disk_usage(app.config["INPUT_DIR"])
-        return jsonify({"ok": True, "version": APP_VERSION, "free_bytes": usage.free, "upload_limit_bytes": app.config["MAX_CONTENT_LENGTH"]})
+        return jsonify({"ok": True, "version": APP_VERSION, "instance_id": APP_INSTANCE_ID, "free_bytes": usage.free, "upload_limit_bytes": app.config["MAX_CONTENT_LENGTH"]})
 
     @app.get("/api/settings")
     def settings():
