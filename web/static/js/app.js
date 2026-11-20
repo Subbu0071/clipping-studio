@@ -72,11 +72,11 @@
       const clip = state.clips[index];
       const status = document.createElement("span");
       status.className = "framing-status";
-      status.textContent = clip.framing_fallback
+      status.textContent = clip.tracking_applied
+        ? `Face-aware Smart Reframe — ${clip.face_samples || 0} sampled face frames (not active-speaker detection)`
+        : clip.framing_fallback
         ? "Smart Reframe unavailable — center crop used"
-        : clip.framing_mode === "subject_reframe"
-          ? "Smart Reframe — visual subject trajectory"
-          : "Standard center crop";
+        : "Standard center crop";
       card.querySelector(".clip-info")?.prepend(status);
     });
     $$(".caption-toggle").forEach((button) => button.addEventListener("click", () => toggleCaptions(button)));

@@ -204,6 +204,19 @@ python -m pip install opencv-python
 
 The module then uses OpenCV's bundled `haarcascade_frontalface_default.xml`; it does not download a model, upload media, require a GPU, or modify PATH. Haar detection is a lightweight face-position signal, not identity recognition or active-speaker detection. Review generated crops before publishing, especially for profiles, multiple people, fast cuts, rotation metadata, or footage without visible faces.
 
+### Phase 8.1.2 local face-aware reframing
+
+Smart Reframe now uses the project-local `.venv` and `opencv-python==4.14.0.94` when available. The Windows launcher prefers `.venv\Scripts\python.exe`; it falls back to the system `python` only when no project venv exists. Install the approved local environment from the project root:
+
+```powershell
+C:\Python314\python.exe -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+The planner uses OpenCV's bundled `haarcascade_frontalface_default.xml`, samples at a bounded rate (default 1 FPS, maximum 90 samples), analyzes frames at a maximum 480-pixel edge, rejects invalid face boxes, prefers large temporally consistent faces, limits movement between samples, and may reset affinity at a scene cut. It records `face_detected`, `tracking_applied`, `center_fallback`, face-sample/detection counts, and a reason in the clip framing plan. Missing OpenCV, a missing cascade, frame decode failure, or no reliable visible face uses Standard Center safely and is displayed as a fallback.
+
+Face-aware reframing follows a visible face only. It does **not** identify the active speaker, recognize identity, perform diarization, or guarantee that the most important person is selected. Review exports before publishing, especially for profiles, occlusions, multiple people, rapid edits, or footage with no faces.
+
 ## Phase 8.1.1 project structure
 
 The project now uses packages for implementation while retaining the original root commands as compatibility shims:

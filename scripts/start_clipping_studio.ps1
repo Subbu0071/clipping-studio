@@ -1,9 +1,11 @@
 param([int]$PreferredPort = 5002)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
-$expectedVersion = 'phase8.1'
+$expectedVersion = 'phase8.1.2'
 Set-Location -LiteralPath $projectRoot
 $appPath = Join-Path $projectRoot 'app.py'
+$venvPython = Join-Path $projectRoot '.venv\Scripts\python.exe'
+$python = if (Test-Path -LiteralPath $venvPython) { $venvPython } else { (Get-Command python -ErrorAction Stop).Source }
 $sha256 = [System.Security.Cryptography.SHA256]::Create()
 try {
   $rootBytes = [System.Text.Encoding]::UTF8.GetBytes($projectRoot.ToLowerInvariant())
@@ -20,7 +22,7 @@ $port = $PreferredPort
 $existing = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($existing) {
   $owner = Get-CimInstance Win32_Process -Filter "ProcessId=$($existing.OwningProcess)" -ErrorAction SilentlyContinue
-  $belongsToCurrentProject = $owner -and $owner.ExecutablePath -eq (Get-Command python -ErrorAction SilentlyContinue).Source -and $owner.CommandLine -like "*$appPath*"
+  $belongsToCurrentProject = $owner -and $owner.ExecutablePath -eq $python -and $owner.CommandLine -like "*$appPath*"
   if ($belongsToCurrentProject) {
     $url = "http://127.0.0.1:$port"
     try { $health = Invoke-RestMethod "$url/api/health" -TimeoutSec 1 } catch { $health = $null }
@@ -37,7 +39,6 @@ if ($existing) {
 }
 
 $env:CLIPPING_STUDIO_PORT = "$port"
-$python = (Get-Command python -ErrorAction Stop).Source
 $log = Join-Path $projectRoot 'output\launcher.log'
 $errLog = Join-Path $projectRoot 'output\launcher-error.log'
 New-Item -ItemType Directory -Force -Path (Split-Path $log) | Out-Null

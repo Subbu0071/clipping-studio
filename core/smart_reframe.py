@@ -14,6 +14,8 @@ from core.clip_video import ClipError, probe_media
 TARGET_RATIO = 9 / 16
 DEFAULT_SAMPLE_FPS = 1.0
 MAX_SAMPLES = 90
+MAX_HOLD_SAMPLES = 2
+MAX_ANALYSIS_EDGE = 480
 
 
 @dataclass(frozen=True)
@@ -62,6 +64,22 @@ def choose_subject(detections, previous=None):
     return max(detections, key=score)
 
 
+def valid_detections(detections, width, height):
+    """Normalize detector boxes and discard invalid/out-of-frame results."""
+    checked = []
+    for box in detections:
+        try:
+            x, y, box_width, box_height = (int(value) for value in box)
+        except (TypeError, ValueError):
+            continue
+        if box_width <= 0 or box_height <= 0 or x < 0 or y < 0:
+            continue
+        if x + box_width > width or y + box_height > height:
+            continue
+        checked.append((x, y, box_width, box_height))
+    return checked
+
+
 def smooth_points(points, max_step, dead_zone=8, scene_cuts=None):
     if not points:
         return []
@@ -88,17 +106,20 @@ def _metadata_dimensions(path):
 def _opencv_detector():
     try:
         import cv2  # optional dependency; never installed here
-        cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+        if not hasattr(cv2, "CascadeClassifier") or not hasattr(cv2, "data"):
+            return None
+        cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+        cascade = cv2.CascadeClassifier(cascade_path)
         if cascade.empty():
             return None
         return cv2, cascade
-    except (ImportError, AttributeError):
+    except (ImportError, AttributeError, OSError):
         return None
 
 
 def analyze_reframe(input_path, start, duration, sample_fps=DEFAULT_SAMPLE_FPS, max_samples=MAX_SAMPLES):
     """Build a deterministic crop plan. Uses OpenCV only when already present."""
-    if sample_fps <= 0 or max_samples < 1 or duration <= 0:
+    if start < 0 or sample_fps <= 0 or max_samples < 1 or duration <= 0:
         raise ClipError("Invalid Smart Reframe analysis limits")
     width, height = _metadata_dimensions(input_path)
     crop_w, crop_h = crop_geometry(width, height)
@@ -119,39 +140,75 @@ def analyze_reframe(input_path, start, duration, sample_fps=DEFAULT_SAMPLE_FPS, 
     previous_gray = None
     scene_cuts = []
     points = []
+    detected_samples = 0
+    detected_faces = 0
+    misses = 0
     try:
         for time in times:
             capture.set(cv2.CAP_PROP_POS_MSEC, (start + time) * 1000)
             ok, frame = capture.read()
             if not ok:
-                points.append(CropPoint(time, center_x, center_y, 0.0)); continue
-            scale = min(1.0, 480 / max(frame.shape[0], frame.shape[1]))
+                misses += 1
+                prior = points[-1] if points and misses <= MAX_HOLD_SAMPLES else CropPoint(time, center_x, center_y, 0.0)
+                points.append(CropPoint(time, prior.x, prior.y, 0.0)); continue
+            scale = min(1.0, MAX_ANALYSIS_EDGE / max(frame.shape[0], frame.shape[1]))
             analysis = cv2.resize(frame, None, fx=scale, fy=scale) if scale < 1 else frame
             gray = cv2.cvtColor(analysis, cv2.COLOR_BGR2GRAY)
+            scene_cut = False
             if previous_gray is not None and gray.shape == previous_gray.shape:
                 if float(cv2.absdiff(gray, previous_gray).mean()) >= 35.0:
                     scene_cuts.append(time)
+                    scene_cut = True
             previous_gray = gray
-            faces = cascade.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=5, minSize=(28, 28))
-            chosen = choose_subject([tuple(map(int, face)) for face in faces], previous)
+            faces = valid_detections(cascade.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=5, minSize=(28, 28)), analysis.shape[1], analysis.shape[0])
+            detected_faces += len(faces)
+            if scene_cut:
+                previous = None
+            chosen = choose_subject(faces, previous)
             if chosen:
+                detected_samples += 1
+                misses = 0
                 x, y, w, h = chosen; previous = chosen
                 cx = int((x + w / 2) / scale); cy = int((y + h / 2) / scale)
                 px, py = clamp_crop(cx - crop_w // 2, cy - crop_h // 2, crop_w, crop_h, width, height)
                 points.append(CropPoint(time, px, py, 1.0))
             else:
-                prior = points[-1] if points else CropPoint(time, center_x, center_y, 0.0)
+                misses += 1
+                prior = points[-1] if points and misses <= MAX_HOLD_SAMPLES else CropPoint(time, center_x, center_y, 0.0)
                 points.append(CropPoint(time, prior.x, prior.y, 0.0))
     finally:
         capture.release()
     detected = any(point.confidence > 0 for point in points)
     max_step = max(16, crop_w // 12)
     points = smooth_points(points, max_step=max_step, scene_cuts=scene_cuts)
-    return _plan(width, height, crop_w, crop_h, points, "subject_reframe" if detected else "center_fallback", None if detected else "No reliable visual subject detected")
+    return _plan(
+        width, height, crop_w, crop_h, points,
+        "subject_reframe" if detected else "center_fallback",
+        None if detected else "No reliable visual face detected",
+        face_samples=detected_samples,
+        face_detections=detected_faces,
+        scene_cuts=len(scene_cuts),
+    )
 
 
-def _plan(width, height, crop_w, crop_h, points, mode, reason):
-    return {"mode": mode, "fallback": mode == "center_fallback", "reason": reason, "source_width": width, "source_height": height, "crop_width": crop_w, "crop_height": crop_h, "points": [{"time": p.time, "x": p.x, "y": p.y, "confidence": p.confidence} for p in points]}
+def _plan(width, height, crop_w, crop_h, points, mode, reason, face_samples=0, face_detections=0, scene_cuts=0):
+    fallback = mode == "center_fallback"
+    return {
+        "mode": mode,
+        "fallback": fallback,
+        "center_fallback": fallback,
+        "tracking_applied": mode == "subject_reframe",
+        "face_detected": face_samples > 0,
+        "face_samples": int(face_samples),
+        "face_detections": int(face_detections),
+        "scene_cuts": int(scene_cuts),
+        "reason": reason,
+        "source_width": width,
+        "source_height": height,
+        "crop_width": crop_w,
+        "crop_height": crop_h,
+        "points": [{"time": p.time, "x": p.x, "y": p.y, "confidence": p.confidence} for p in points],
+    }
 
 
 def validate_plan(plan):

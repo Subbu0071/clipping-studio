@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from clip_video import ClipError, create_clip, verify_output
-from smart_reframe import CropPoint, analyze_reframe, clamp_crop, crop_expression, crop_geometry, smooth_points, validate_plan
+from smart_reframe import CropPoint, analyze_reframe, clamp_crop, crop_expression, crop_geometry, choose_subject, smooth_points, valid_detections, validate_plan
 
 
 class SmartReframeGeometryTests(unittest.TestCase):
@@ -30,6 +30,30 @@ class SmartReframeGeometryTests(unittest.TestCase):
         self.assertEqual(smooth_points(points, max_step=30)[1].x, 30)
         self.assertEqual(smooth_points(points, max_step=30, scene_cuts={1})[1].x, 120)
         self.assertIn("if(lt(t,1.000)", crop_expression([{"time": 0, "x": 0}, {"time": 1, "x": 120}], "x"))
+
+    def test_face_boxes_are_validated_and_subject_selection_is_stable(self):
+        faces = valid_detections([(-1, 0, 20, 20), (10, 5, 40, 40), (280, 5, 50, 30), (10, 5, 0, 20)], 320, 180)
+        self.assertEqual(faces, [(10, 5, 40, 40)])
+        choices = [(20, 10, 30, 30), (180, 10, 60, 60)]
+        self.assertEqual(choose_subject(choices), choices[1])
+        self.assertEqual(choose_subject(choices, previous=choices[0]), choices[0])
+
+    def test_left_center_and_right_faces_produce_bounded_crop_centers(self):
+        crop_w, crop_h = crop_geometry(1280, 720)
+        for face_x, expected_x in ((0, 0), (620, 448), (1180, 876)):
+            face = valid_detections([(face_x, 220, 60, 60)], 1280, 720)[0]
+            center = face[0] + face[2] // 2
+            crop_x, crop_y = clamp_crop(center - crop_w // 2, 220 - crop_h // 2, crop_w, crop_h, 1280, 720)
+            self.assertEqual((crop_x, crop_y), (expected_x, 0))
+
+    def test_opencv_cascade_loads_when_available(self):
+        try:
+            import cv2
+        except ImportError:
+            self.skipTest("OpenCV is optional outside the project venv")
+        cascade = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
+        self.assertTrue(cascade.is_file())
+        self.assertFalse(cv2.CascadeClassifier(str(cascade)).empty())
 
 
 class SmartReframeIntegrationTests(unittest.TestCase):
@@ -56,6 +80,9 @@ class SmartReframeIntegrationTests(unittest.TestCase):
             plan = analyze_reframe(self.source, start=0.25, duration=1.5, sample_fps=2, max_samples=4)
         self.assertEqual(plan["mode"], "center_fallback")
         self.assertTrue(plan["fallback"])
+        self.assertTrue(plan["center_fallback"])
+        self.assertFalse(plan["face_detected"])
+        self.assertFalse(plan["tracking_applied"])
         self.assertIn("unavailable", plan["reason"].lower())
         self.assertLessEqual(len(plan["points"]), 4)
         validate_plan(plan)
