@@ -80,7 +80,8 @@
   function renderEditor(clips) {
     state.clips = clips || [];
     $("#editor-empty")?.classList.toggle("hidden", Boolean(state.clips.length));
-    $("#gallery")?.classList.toggle("hidden", !state.clips.length);
+    $("#gallery")?.classList.toggle("hidden", true);
+    if ($("#gallery")) $("#gallery").style.display = "none";
     $("#export-edits")?.classList.toggle("hidden", !state.clips.length);
     text("#editor-status", state.clips.length ? `${state.clips.length} clips ready` : "No project selected");
     html("#gallery", state.clips.map((clip, index) => {
@@ -132,6 +133,7 @@
     $("#editor-project-select").addEventListener("change", (event) => openJob(event.target.value));
     $("#editor-start").addEventListener("input", () => updateEditorRange("start")); $("#editor-end").addEventListener("input", () => updateEditorRange("end"));
     $("#editor-playhead").addEventListener("input", () => { const video = $("#editor-preview"); const clip = state.clips[state.selectedClip]; if (video && clip) video.currentTime = Number($("#editor-start").value) - Number(clip.start || 0) + Number($("#editor-playhead").value); });
+    $("#editor-preview").addEventListener("error", () => showError("Selected clip preview could not be loaded. Check that the clip is still available."));
     $("#editor-preview").addEventListener("timeupdate", () => { const video = $("#editor-preview"); const clip = state.clips[state.selectedClip]; if (!video || !clip) return; const start = Math.max(0, Number($("#editor-start").value) - Number(clip.start || 0)), end = Math.max(start, Number($("#editor-end").value) - Number(clip.start || 0)); if (video.currentTime < start) video.currentTime = start; if (video.currentTime >= end) { video.pause(); video.currentTime = start; } $("#editor-playhead").value = Math.max(0, video.currentTime - start); });
     $("#editor-start-handle").addEventListener("input", () => { const end = Number($("#editor-end").value); const value = Math.min(Number($("#editor-start-handle").value), end - 0.01); $("#editor-start").value = Math.max(0, value); updateEditorRange("start"); });
     $("#editor-end-handle").addEventListener("input", () => { const start = Number($("#editor-start").value); const value = Math.max(Number($("#editor-end-handle").value), start + 0.01); $("#editor-end").value = value; updateEditorRange("end"); });
@@ -264,7 +266,7 @@
     const clip = state.clips[index];
     const start = Number($("#editor-start").value), end = Number($("#editor-end").value);
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return showError("End time must be greater than start time.");
-    const clips = [{ filename:clip.filename, start, end }];
+    const clips = [{ filename:clip.source_filename || clip.filename, start, end }];
     try { const result = await api(`/api/jobs/${state.jobId}/export`, { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({ clips }) }); renderEditor(result.clips); }
     catch (error) { showError(error.message); }
   }

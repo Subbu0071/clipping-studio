@@ -33,7 +33,7 @@ class FrontendSmokeTests(unittest.TestCase):
         self.assertIn('maxHeight = "min(58vh, 680px)"', script)
         self.assertIn('panel.style.overflow = "visible"', script)
         self.assertIn('captionEditor.style.display = "grid"', script)
-        self.assertIn('const clips = [{ filename:clip.filename, start, end }]', script)
+        self.assertIn('const clips = [{ filename:clip.source_filename || clip.filename, start, end }]', script)
         self.assertIn('clip.caption_segments', script)
         self.assertIn('editor-start-handle").min', script)
         self.assertIn('editor-project-select', script)

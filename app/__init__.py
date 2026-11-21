@@ -688,6 +688,7 @@ def create_app(test_config=None):
                 if not math.isfinite(start) or not math.isfinite(end) or start < 0 or end <= start or end > duration + 0.25:
                     raise ClipError("Clip boundaries are outside the source video")
                 entry = by_name[edit["filename"]]
+                entry["source_filename"] = entry["filename"]
                 entry["start"] = round(start, 3)
                 entry["duration"] = round(min(end, duration) - start, 3)
                 if snapshot.get("project_output_dir"):
