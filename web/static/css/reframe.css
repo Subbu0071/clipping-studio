@@ -33,6 +33,13 @@
 .editor-project-card { display:grid; gap:4px; margin-top:12px; padding:10px 12px; border:1px solid #40528a; border-radius:9px; background:#17213b; color:var(--text); min-width:220px; }
 .editor-project-card strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .editor-project-card small { color:var(--muted); }
+.editor-project-card + * { min-width:0; }
+.editor-playback-button { border:1px solid var(--line); background:#171c28; color:var(--text); border-radius:7px; padding:8px 14px; }
+.editor-time-display { color:var(--text); font:12px ui-monospace,Consolas,monospace; padding:8px 10px; background:#0d1119; border:1px solid var(--line); border-radius:7px; }
+.editor-timeline .timeline-ruler { display:flex; justify-content:space-between; color:var(--muted); font:11px ui-monospace,Consolas,monospace; }
+.editor-timeline .timeline-handles { padding:10px 0; background:linear-gradient(90deg,#1c2140,#171c28); border:1px solid #38416a; border-radius:8px; }
+#view-editor > .section-heading { display:none; }
+#view-editor > #export-edits { display:none !important; }
 .editor-clip-list { max-height:min(58vh,680px); overflow:auto; padding-right:4px; }
 .editor-workspace .primary-button { flex:0 0 auto; }
 @media(max-width:1100px){.editor-workspace{grid-template-columns:220px minmax(0,1fr) 280px !important}}
