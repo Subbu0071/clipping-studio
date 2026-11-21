@@ -30,7 +30,7 @@ from core.layouts import analyze_layout, validate_layout_mode
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_VERSION = "phase8.2"
-HEALTH_CONTRACT = "phase8.2-trash-sync-1"
+HEALTH_CONTRACT = "phase8.2-trash-sync-2"
 APP_INSTANCE_ID = hashlib.sha256(str(ROOT.resolve()).lower().encode("utf-8")).hexdigest()[:16]
 VIDEO_EXTENSIONS = {".avi", ".m4v", ".mkv", ".mov", ".mp4", ".webm"}
 
@@ -622,7 +622,11 @@ def public_job(job):
     clips = result.get("clips")
     if isinstance(clips, list):
         result["trashed_clip_count"] = sum(1 for clip in clips if isinstance(clip, dict) and clip.get("trashed"))
-        result["clips"] = [clip for clip in clips if not isinstance(clip, dict) or not clip.get("trashed")]
+        active_clips = [clip for clip in clips if not isinstance(clip, dict) or not clip.get("trashed")]
+        for clip in active_clips:
+            if isinstance(clip, dict) and clip.get("filename") and not clip.get("trash_item_id"):
+                clip["trash_item_id"] = hashlib.sha256(f"clip:{job.get('id')}:{clip['filename']}".encode()).hexdigest()[:32]
+        result["clips"] = active_clips
     return result
 
 

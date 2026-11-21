@@ -68,6 +68,10 @@ class TrashStorageTests(unittest.TestCase):
         self.assertEqual(job["clips"], [])
         self.assertEqual(job["trashed_clip_count"], 1)
 
+    def test_legacy_active_clip_gets_clip_trash_identifier_in_public_job(self):
+        job = self.client.get(f"/api/jobs/{self.job_id}").get_json()["job"]
+        self.assertEqual(job["clips"][0]["trash_item_id"], self.app.trash_storage._item_id(self.job_id, "highlight_01.mp4"))
+
 
 if __name__ == "__main__":
     unittest.main()
