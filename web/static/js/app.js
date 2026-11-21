@@ -46,6 +46,7 @@
     const jobs = [...state.jobs].sort((a, b) => String(b.updated_at || b.created_at).localeCompare(String(a.updated_at || a.created_at)));
     const recent = jobs.slice(0, 6).map((job) => `<button class="project-row" data-open-job="${job.id}"><span><strong>${escape(job.source?.filename || `Project ${job.id.slice(0, 8)}`)}</strong><small>${escape(statusLabel(job))} · ${job.clips?.length || 0} clips</small></span><span>→</span></button>`).join("") || '<div class="activity-empty">No saved projects yet.</div>';
     html("#dashboard-projects", recent);
+    $$(".project-row strong").forEach((node) => { node.style.color = "var(--text)"; });
     html("#library-projects", jobs.map((job) => `<article class="library-card"><span class="eyebrow">${escape(job.status)}</span><h3>${escape(job.source?.filename || `Project ${job.id.slice(0, 8)}`)}</h3><p>${job.clips?.length || 0} clips · ${escape(job.detection?.mode || job.source?.mode || "local")}</p><button class="text-button" data-open-job="${job.id}">Open project →</button>${["interrupted","failed","cancelled"].includes(job.status) ? `<button class="text-button" data-retry-job="${job.id}">Retry</button>` : ""}</article>`).join("") || '<div class="activity-empty">No projects found.</div>');
     $$('[data-open-job]').forEach((button) => button.addEventListener("click", () => openJob(button.dataset.openJob)));
     $$('[data-retry-job]').forEach((button) => button.addEventListener("click", () => retryJob(button.dataset.retryJob)));
