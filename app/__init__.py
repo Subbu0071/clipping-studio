@@ -759,7 +759,18 @@ def create_app(test_config=None):
             if fmt not in {"srt", "ass", "both"}: raise ClipError("Invalid caption format")
             style = validate_style(payload.get("style"))
             transcript = json.loads(transcript_path.read_text(encoding="utf-8"))
-            items = transcript_captions(transcript, entry["start"], entry["start"] + entry["duration"])
+            requested = payload.get("captions")
+            if requested is not None:
+                if not isinstance(requested, list):
+                    raise ClipError("Caption segments must be a list")
+                items = []
+                for index, caption in enumerate(requested, 1):
+                    start = float(caption.get("start")); end = float(caption.get("end")); text_value = str(caption.get("text", "")).strip()
+                    if not math.isfinite(start) or not math.isfinite(end) or start < 0 or end <= start or end > float(entry["duration"]) + 0.05 or not text_value:
+                        raise ClipError("Caption segment is outside the clip or empty")
+                    items.append({"index": index, "start": round(start, 3), "end": round(end, 3), "text": text_value})
+            else:
+                items = transcript_captions(transcript, entry["start"], entry["start"] + entry["duration"])
             target = safe_child(media_root, "captions")
             target.mkdir(exist_ok=True)
             stem = Path(filename).stem + "-" + uuid.uuid4().hex[:10]
