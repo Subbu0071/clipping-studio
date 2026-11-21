@@ -28,6 +28,9 @@ class FrontendSmokeTests(unittest.TestCase):
         self.assertIn("ensureFramingControl", script)
         self.assertIn("ensureLayoutControl", script)
         self.assertIn("layout_mode", script)
+        self.assertIn("Move to Trash", script)
+        self.assertIn("Clip moved to Trash", script)
+        self.assertIn("/api/trash/move", script)
 
     def test_startup_defaults_to_dashboard_and_restores_completed_job_silently(self):
         self.assertIn('ensureFramingControl(); ensureLayoutControl(); ensureTrashView(); showView("dashboard"); loadWorkspace();', self.script)

@@ -49,6 +49,15 @@
     html("#library-projects", jobs.map((job) => `<article class="library-card"><span class="eyebrow">${escape(job.status)}</span><h3>${escape(job.source?.filename || `Project ${job.id.slice(0, 8)}`)}</h3><p>${job.clips?.length || 0} clips · ${escape(job.detection?.mode || job.source?.mode || "local")}</p><button class="text-button" data-open-job="${job.id}">Open project →</button>${["interrupted","failed","cancelled"].includes(job.status) ? `<button class="text-button" data-retry-job="${job.id}">Retry</button>` : ""}</article>`).join("") || '<div class="activity-empty">No projects found.</div>');
     $$('[data-open-job]').forEach((button) => button.addEventListener("click", () => openJob(button.dataset.openJob)));
     $$('[data-retry-job]').forEach((button) => button.addEventListener("click", () => retryJob(button.dataset.retryJob)));
+    jobs.forEach((job) => {
+      const card = $(`[data-open-job="${job.id}"]`)?.closest(".library-card");
+      (job.clips || []).filter((clip) => clip.trash_item_id).forEach((clip) => {
+        const row = document.createElement("div"); row.className = "library-clip-row";
+        const label = document.createElement("span"); label.textContent = `${clip.filename} · ${Number(clip.duration || 0).toFixed(1)} sec`;
+        const button = document.createElement("button"); button.className = "text-button"; button.type = "button"; button.textContent = "Move to Trash"; button.addEventListener("click", () => moveToTrash(clip.trash_item_id));
+        row.append(label, button); card?.insertBefore(row, card.querySelector("[data-open-job]"));
+      });
+    });
   }
 
   function renderVideos(videos) {
@@ -94,7 +103,7 @@
 
   async function loadTrash() { try { const [trash, summary] = await Promise.all([api("/api/trash"), api("/api/storage/summary")]); text("#trash-summary", `Trash: ${trash.items.length} item(s) · ${Math.round((summary.trash_storage || 0) / 1024)} KB`); html("#trash-items", trash.items.map(item => `<article class="library-card"><span class="eyebrow">TRASHED REEL</span><h3>${escape(item.filename)}</h3><p>${Math.round(item.size / 1024)} KB · ${escape(item.deleted_at || "")}</p><button class="text-button" data-restore-trash="${item.trash_id}">Restore</button><button class="text-button" data-delete-trash="${item.trash_id}">Permanent Delete</button></article>`).join("") || '<div class="activity-empty">Trash is empty.</div>'); $$("[data-restore-trash]").forEach(b => b.addEventListener("click", () => api("/api/trash/restore", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({trash_id:b.dataset.restoreTrash})}).then(loadTrash).catch(e=>showError(e.message)))); $$("[data-delete-trash]").forEach(b => b.addEventListener("click", () => confirmAction("Permanently delete this generated reel?", () => api("/api/trash/permanent-delete", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({trash_id:b.dataset.deleteTrash,confirmed:true})}).then(loadTrash)))); } catch (error) { showError(error.message); } }
   function confirmAction(message, action) { const dialog = document.createElement("dialog"); dialog.innerHTML = `<form method="dialog"><p>${escape(message)}</p><button value="cancel">Cancel</button><button value="confirm">Confirm</button></form>`; document.body.append(dialog); dialog.addEventListener("close", () => { const confirmed = dialog.returnValue === "confirm"; dialog.remove(); if (confirmed) action().catch(error => showError(error.message)); }); dialog.showModal(); }
-  function moveToTrash(itemId) { confirmAction("Move this generated reel to Trash?", () => api("/api/trash/move", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({item_id:itemId})}).then(loadWorkspace).then(() => state.jobId ? openJob(state.jobId, false) : null).then(loadTrash)); }
+  function moveToTrash(itemId) { confirmAction(`Move ${itemId.slice(0, 8)}… to Trash?`, () => api("/api/trash/move", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({item_id:itemId})}).then((result) => { const failed = (result.results || []).filter((entry) => !entry.ok); if (failed.length) throw new Error(failed.map((entry) => entry.error || "Move failed").join("; ")); diag("error", "Clip moved to Trash"); return loadWorkspace(); }).then(() => state.jobId ? openJob(state.jobId, false) : null).then(loadTrash)); }
 
   function toggleCaptions(button) {
     const video = $$(".clip-card video")[Number(button.dataset.index)];
