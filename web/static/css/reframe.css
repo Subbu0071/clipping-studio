@@ -8,6 +8,7 @@
 .editor-workspace-head h3 { margin:6px 0; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .editor-workspace-head label { display:grid; gap:6px; margin-top:12px; color:var(--muted); font-size:11px; }
 .editor-workspace-head select { width:min(100%, 360px); }
+.editor-workspace-head select { background:#0d1119; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:9px 11px; }
 .editor-clip-list { min-width:0; display:grid; gap:8px; align-content:start; }
 .editor-clip-list .project-row { min-width:0; color:var(--text); text-align:left; }
 .editor-clip-list strong { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:180px; }
@@ -21,6 +22,10 @@
 .caption-editor { display:grid; gap:10px; padding-top:14px; border-top:1px solid var(--line); }
 .caption-editor textarea { resize:vertical; background:#0d1119; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:10px; }
 .caption-preview-overlay { color:#fff; background:#000b; border-radius:6px; padding:6px 10px; max-width:360px; margin:8px auto 0; text-align:center; overflow-wrap:anywhere; min-height:28px; }
+.editor-project-card { display:grid; gap:4px; margin-top:12px; padding:10px 12px; border:1px solid #40528a; border-radius:9px; background:#17213b; color:var(--text); min-width:220px; }
+.editor-project-card strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.editor-project-card small { color:var(--muted); }
+.editor-clip-list { max-height:min(58vh,680px); overflow:auto; padding-right:4px; }
 .editor-workspace .primary-button { flex:0 0 auto; }
 @media(max-width:900px){.editor-workspace{grid-template-columns:minmax(150px,.7fr) minmax(260px,1.3fr)}.editor-inspector{grid-column:1 / -1}.editor-preview{grid-column:2}.editor-clip-list{grid-column:1;grid-row:2}}
 @media(max-width:700px){.editor-workspace{display:grid;grid-template-columns:1fr;gap:16px;padding:16px}.editor-workspace-head{align-items:stretch;flex-direction:column}.editor-workspace-head select{width:100%}.editor-preview,.editor-inspector,.editor-clip-list,.editor-timeline{grid-column:1}.editor-preview{max-height:62vh;width:min(100%,320px)}.editor-clip-list strong{max-width:none}.editor-trim-row,.timeline-handles,.caption-time-row{grid-template-columns:1fr}.editor-workspace-head .primary-button{width:100%;justify-content:center}}
