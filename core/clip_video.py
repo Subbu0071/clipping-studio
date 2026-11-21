@@ -172,12 +172,13 @@ def layout_filter(plan):
     points = checked["points"]
     width = checked["source_width"]
     height = checked["source_height"]
-    panel_w, panel_h = ((810, 720) if mode == "dual_stacked" else (202, 720))
+    panel_w = int(points[0]["a"]["width"])
+    panel_h = int(points[0]["a"]["height"])
     ax, ay = _layout_expression(points, "a", "x"), _layout_expression(points, "a", "y")
     bx, by = _layout_expression(points, "b", "x"), _layout_expression(points, "b", "y")
     join = "vstack" if mode == "dual_stacked" else "hstack"
-    out_a = "[va]scale=1080:960" if mode == "dual_stacked" else "[va]scale=540:1920"
-    out_b = "[vb]scale=1080:960" if mode == "dual_stacked" else "[vb]scale=540:1920"
+    out_a = "scale=1080:960" if mode == "dual_stacked" else "scale=540:1920"
+    out_b = "scale=1080:960" if mode == "dual_stacked" else "scale=540:1920"
     return (f"[0:v]split=2[sa][sb];[sa]crop={panel_w}:{panel_h}:x='{ax}':y='{ay}',setpts=PTS-STARTPTS[ca];"
             f"[sb]crop={panel_w}:{panel_h}:x='{bx}':y='{by}',setpts=PTS-STARTPTS[cb];"
             f"[ca]{out_a}[va];[cb]{out_b}[vb];[va][vb]{join}=inputs=2[layoutout]")
