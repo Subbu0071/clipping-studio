@@ -481,7 +481,7 @@ def create_app(test_config=None):
     def jobs():
         visible = []
         for job in app.job_manager.all_jobs():
-            if job.get("project_trashed") or job.get("project_deleted"):
+            if job.get("project_trashed") or job.get("project_deleted") or app.trash_storage.project_is_trashed(job.get("id")):
                 continue
             item = public_job(job)
             item["project_deletion"] = app.trash_storage.project_deletion(job)
@@ -608,6 +608,15 @@ def create_app(test_config=None):
             return jsonify({"error": "Permanent delete requires confirmed=true"}), 400
         try: return jsonify(app.trash_storage.permanently_delete(payload.get("trash_id", ""), True))
         except (ClipError, OSError) as exc: return jsonify({"error": str(exc)}), 409
+
+    @app.post("/api/trash/bulk-permanent-delete")
+    def trash_bulk_delete():
+        payload = request.get_json(silent=True) or {}
+        try:
+            result = app.trash_storage.bulk_permanently_delete(payload.get("trash_ids"), payload.get("confirmed") is True)
+            return jsonify(result), 207 if result.get("partial") else 200
+        except (ClipError, OSError) as exc:
+            return jsonify({"error": str(exc)}), 409
 
     @app.post("/api/trash/empty")
     def trash_empty():

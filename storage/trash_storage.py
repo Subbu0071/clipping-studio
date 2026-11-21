@@ -53,6 +53,12 @@ class TrashStorage:
                 continue
         return sorted(records, key=lambda item: item.get("deleted_at", ""), reverse=True)
 
+    def project_trash_record(self, job_id):
+        return next((item for item in self._records() if item.get("type") == "project" and item.get("job_id") == job_id), None)
+
+    def project_is_trashed(self, job_id):
+        return self.project_trash_record(job_id) is not None
+
     @staticmethod
     def _public(item):
         return {k: v for k, v in item.items() if k not in {"path", "trash_path", "related_paths", "related_trash_paths", "_related_paths"}}
@@ -198,10 +204,34 @@ class TrashStorage:
             self._write_json(self.root / trash_id / "record.json", record)
             return {"trash_id": trash_id, "state": "deleted", "reclaimed_bytes": int(record.get("size", 0))}
 
+    def bulk_permanently_delete(self, trash_ids, confirmed=False):
+        if not confirmed:
+            raise ClipError("Bulk permanent deletion requires explicit confirmation")
+        if not isinstance(trash_ids, list) or not trash_ids:
+            raise ClipError("Select at least one Trash item")
+        unique = list(dict.fromkeys(trash_ids))
+        with self.lock:
+            records = [self._record(item_id) for item_id in unique]
+            if any(record.get("state") != "trashed" for record in records):
+                raise ClipError("Every selected item must still be in Trash")
+            selected_projects = {record.get("job_id") for record in records if record.get("type") == "project"}
+            selected_clips = {record.get("job_id") for record in records if record.get("type") == "generated_reel"}
+            overlap = selected_projects & selected_clips
+            if overlap:
+                raise ClipError("Select either a project or its clips, not both")
+            results = []
+            for record in records:
+                try:
+                    result = self.permanently_delete_project(record["trash_id"], True) if record.get("type") == "project" else self.permanently_delete(record["trash_id"], True)
+                    results.append({"trash_id": record["trash_id"], "ok": True, **result})
+                except (ClipError, OSError) as exc:
+                    results.append({"trash_id": record.get("trash_id"), "ok": False, "error": str(exc)})
+            return {"results": results, "ok": all(item["ok"] for item in results), "partial": any(item["ok"] for item in results) and not all(item["ok"] for item in results)}
+
     def project_inventory(self):
         items = []
         for job in self.app.job_manager.all_jobs():
-            if job.get("project_trashed") or job.get("project_deleted"):
+            if job.get("project_trashed") or job.get("project_deleted") or self.project_is_trashed(job.get("id")):
                 continue
             job_id = job.get("id", "")
             if not isinstance(job_id, str) or len(job_id) != 32 or any(c not in "0123456789abcdef" for c in job_id):
@@ -221,7 +251,7 @@ class TrashStorage:
         valid_id = isinstance(job_id, str) and len(job_id) == 32 and all(c in "0123456789abcdef" for c in job_id)
         if not valid_id:
             return {"allowed": False, "reason": "Project identity could not be validated safely"}
-        if job.get("project_trashed") or job.get("project_deleted"):
+        if job.get("project_trashed") or job.get("project_deleted") or self.project_is_trashed(job_id):
             return {"allowed": False, "reason": "Project is already in Trash"}
         status = job.get("status")
         if status in {"queued", "running"}:
@@ -295,7 +325,8 @@ class TrashStorage:
             raise ClipError("Empty Trash requires explicit confirmation")
         results = []
         for record in self._records():
-            try: results.append(self.permanently_delete(record["trash_id"], True))
+            try:
+                results.append(self.permanently_delete_project(record["trash_id"], True) if record.get("type") == "project" else self.permanently_delete(record["trash_id"], True))
             except ClipError as exc: results.append({"trash_id": record.get("trash_id"), "error": str(exc)})
         return results
 

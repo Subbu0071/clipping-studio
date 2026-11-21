@@ -31,6 +31,10 @@ class FrontendSmokeTests(unittest.TestCase):
         self.assertIn("Move to Trash", script)
         self.assertIn("Clip moved to Trash", script)
         self.assertIn("/api/trash/move", script)
+        self.assertIn("/api/trash/bulk-permanent-delete", script)
+        self.assertIn("confirm-modal", script)
+        self.assertIn("select-all-trash", script)
+        self.assertIn("trash-empty", script)
 
     def test_startup_defaults_to_dashboard_and_restores_completed_job_silently(self):
         self.assertIn('ensureFramingControl(); ensureLayoutControl(); ensureTrashView(); showView("dashboard"); loadWorkspace();', self.script)

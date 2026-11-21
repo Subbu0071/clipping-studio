@@ -125,6 +125,34 @@ class TrashStorageTests(unittest.TestCase):
         self.assertFalse(item["project_deletion"]["allowed"])
         self.assertIn("processing", item["project_deletion"]["reason"])
 
+    def test_bulk_permanent_delete_removes_multiple_clips(self):
+        sibling = Path(self.temp.name) / "jobs" / self.job_id / "clips" / "highlight_02.mp4"
+        sibling.write_bytes(b"sibling")
+        self.app.job_manager.jobs[self.job_id]["clips"].append({"filename": sibling.name})
+        items = self.app.trash_storage.inventory()
+        for item in items:
+            moved = self.client.post("/api/trash/move", json={"item_id": item["id"]})
+            self.assertEqual(moved.status_code, 200)
+        trashed = self.client.get("/api/trash").get_json()["items"]
+        result = self.client.post("/api/trash/bulk-permanent-delete", json={"trash_ids": [item["trash_id"] for item in trashed], "confirmed": True})
+        self.assertEqual(result.status_code, 200)
+        self.assertTrue(result.get_json()["ok"])
+        self.assertEqual(self.client.get("/api/trash").get_json()["items"], [])
+
+    def test_bulk_delete_rejects_project_clip_overlap_before_deleting(self):
+        project_id = "e" * 32
+        root = Path(self.temp.name) / "jobs" / project_id
+        (root / "clips").mkdir(parents=True)
+        (root / "clips" / "highlight_01.mp4").write_bytes(b"project")
+        self.app.job_manager.jobs[project_id] = {"id": project_id, "status": "complete", "source": {}, "clips": [{"filename": "highlight_01.mp4"}]}
+        clip_item = self.app.trash_storage.inventory()[-1]
+        moved_clip = self.client.post("/api/trash/move", json={"item_id": clip_item["id"]}).get_json()["results"][0]["item"]
+        project_item = {"trash_id": "f" * 32, "type": "project", "job_id": project_id, "state": "trashed", "path": str(root), "trash_path": str(Path(self.temp.name) / "trash" / "payload"), "size": 0}
+        self.app.trash_storage._write_json(self.app.trash_storage.root / project_item["trash_id"] / "record.json", project_item)
+        result = self.client.post("/api/trash/bulk-permanent-delete", json={"trash_ids": [moved_clip["trash_id"], project_item["trash_id"]], "confirmed": True})
+        self.assertEqual(result.status_code, 409)
+        self.assertIn("either a project", result.get_json()["error"])
+
 
 if __name__ == "__main__":
     unittest.main()
