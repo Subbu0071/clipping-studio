@@ -82,7 +82,7 @@
     $("#editor-empty")?.classList.toggle("hidden", Boolean(state.clips.length));
     $("#gallery")?.classList.toggle("hidden", true);
     if ($("#gallery")) $("#gallery").style.display = "none";
-    $("#export-edits")?.classList.toggle("hidden", !state.clips.length);
+    $("#export-edits")?.classList.add("hidden");
     text("#editor-status", state.clips.length ? `${state.clips.length} clips ready` : "No project selected");
     html("#gallery", state.clips.map((clip, index) => {
       const media = clip.display_media_url || clip.media_url;
@@ -277,7 +277,7 @@
     try {
       const [health, jobsData, videosData, settings] = await Promise.all([api("/api/health"), api("/api/jobs"), api("/api/videos"), api("/api/settings")]);
       state.jobs = jobsData.jobs || [];
-      const projectSelect = $("#editor-project-select"); if (projectSelect) projectSelect.innerHTML = state.jobs.filter((job) => job.status === "complete").map((job) => `<option value="${escape(job.id)}">${escape(job.project_display_name || job.source?.filename || job.id.slice(0, 8))}</option>`).join("");
+      const projectSelect = $("#editor-project-select"); if (projectSelect) { const projects = state.jobs.filter((job) => job.status === "complete"); projectSelect.innerHTML = projects.length ? projects.map((job) => `<option value="${escape(job.id)}">${escape(job.project_display_name || job.source?.filename || job.id.slice(0, 8))}</option>`).join("") : '<option value="">No completed projects available</option>'; projectSelect.disabled = projects.length < 2; }
       text("#sidebar-version", health.version); text("#stat-projects", state.jobs.length); text("#stat-videos", videosData.videos.length); text("#stat-clips", state.jobs.reduce((sum, job) => sum + (job.clips?.length || 0), 0)); text("#stat-health", "Online"); text("#stat-engine", `${health.version} · local`); text("#disk-status", `${Math.round(health.free_bytes / 1073741824)} GB free`);
       text("#setting-version", health.version); text("#setting-server", `127.0.0.1:${settings.port}`); text("#setting-storage", `${state.jobs.length} projects`); text("#setting-ffmpeg", settings.ffmpeg ? "Available" : "Unavailable"); text("#setting-ffprobe", settings.ffprobe ? "Available" : "Unavailable"); text("#setting-whisper", settings.whisper_cpp ? "Available" : "Not configured");
       diag("health", `ok ${health.version}`); renderProjects(); renderVideos(videosData.videos); loadTrash(); loadTrashProjects();

@@ -33,6 +33,8 @@ class FrontendSmokeTests(unittest.TestCase):
         self.assertIn('editor-play-toggle', script)
         self.assertIn('editor-caption-overlay', script)
         self.assertIn('gallery").style.display = "none"', script)
+        self.assertIn('projectSelect.disabled = projects.length < 2', script)
+        self.assertIn('export-edits")?.classList.add("hidden")', script)
         self.assertIn('editor-clip-list', script)
         self.assertIn('maxHeight = "min(58vh, 680px)"', script)
         self.assertIn('panel.style.overflow = "visible"', script)
