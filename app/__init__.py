@@ -10,6 +10,7 @@ import threading
 import uuid
 import os
 import re
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -25,6 +26,7 @@ from services.subtitles import write_srt, write_ass, write_vtt, burn_subtitles, 
 from storage.job_storage import JobStore, SCHEMA_VERSION
 from storage.trash_storage import TrashStorage
 from core.smart_reframe import analyze_reframe
+from core.project_naming import clip_filename, clip_title, project_name, slugify
 from core.layouts import analyze_layout, validate_layout_mode
 
 
@@ -57,6 +59,28 @@ def metadata_summary(path):
         "height": video.get("height"),
         "has_audio": any(stream.get("codec_type") == "audio" for stream in metadata["streams"]),
     }
+
+
+def project_media_root(app, job):
+    configured = job.get("project_output_dir") if isinstance(job, dict) else None
+    if configured:
+        candidate = Path(configured).resolve()
+        root = Path(app.config["PROJECTS_DIR"]).resolve()
+        if candidate == root or root in candidate.parents:
+            return candidate
+    return (Path(app.config["JOB_DIR"]) / str(job.get("id", ""))).resolve()
+
+
+def atomic_json(path, payload):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".project-", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
+            handle.write("\n"); handle.flush(); os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
 
 
 def video_identifier(secret, path):
@@ -117,6 +141,8 @@ class JobManager:
 
     def submit(self, source):
         job_id = uuid.uuid4().hex
+        display_name, project_slug = project_name(source.get("project_name"), source.get("source_title"), source.get("filename"), job_id)
+        source = {**source, "project_name": source.get("project_name") or "", "project_display_name": display_name, "project_slug": project_slug}
         job = {
             "id": job_id,
             "status": "queued",
@@ -125,6 +151,9 @@ class JobManager:
             "source": source,
             "created_at": utc_now(),
             "clips": [],
+            "project_display_name": display_name,
+            "project_slug": project_slug,
+            "project_id": job_id,
             "error": None,
             "updated_at": utc_now(),
         }
@@ -202,6 +231,11 @@ class JobManager:
                 self._update(job_id, stage="Planning composition layout", progress=50)
                 for entry in manifest:
                     entry["layout"] = analyze_layout(imported, entry["start"], entry["duration"], layout_mode)
+            used_names = set()
+            for index, entry in enumerate(manifest):
+                title = clip_title(entry, detection.get("transcript"), source.get("project_display_name") or source.get("filename"), index)
+                entry["title"] = title
+                entry["filename"] = clip_filename(title, index, used_names)
             manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
             self._update(job_id, stage=f"Exporting {len(manifest)} clips", progress=55, detection={key: value for key, value in detection.items() if key != "transcript"})
             results = run_batch(imported, manifest_path, clips_dir)
@@ -255,10 +289,40 @@ class JobManager:
                 clips.append(clip_info)
             self._update(job_id, caption_preference=caption_enabled)
             self._update(job_id, status="complete", stage="Ready to review", progress=100, clips=clips)
+            self._organize_project(job_id)
         finally:
             shutil.rmtree(staging_dir, ignore_errors=True)
             if source["kind"] == "file":
                 Path(source["path"]).unlink(missing_ok=True)
+
+    def _organize_project(self, job_id):
+        job = self.jobs[job_id]
+        job_dir = self.app.config["JOB_DIR"] / job_id
+        project_dir = self.app.config["PROJECTS_DIR"] / f"{job.get('project_slug', 'untitled-project')}_{job_id[:8]}"
+        if project_dir.exists():
+            project_dir = self.app.config["PROJECTS_DIR"] / f"{job.get('project_slug', 'untitled-project')}_{job_id}"
+        project_dir.mkdir(parents=True, exist_ok=False)
+        for old_name, new_name in (("clips", "shorts"), ("captions", "captions"), ("thumbs", "thumbnails")):
+            source = job_dir / old_name
+            if source.is_dir():
+                shutil.move(str(source), str(project_dir / new_name))
+        clips = []
+        for index, clip in enumerate(job.get("clips", [])):
+            item = dict(clip)
+            filename = item.get("filename")
+            if filename:
+                item["media_url"] = f"/media/{job_id}/project/shorts/{filename}"
+                item["thumbnail_url"] = f"/media/{job_id}/project/thumbnails/{index:02d}.jpg"
+                for key in ("caption_url", "captioned_media_url"):
+                    if item.get(key):
+                        item[key] = f"/media/{job_id}/project/captions/{Path(item[key]).name}"
+            clips.append(item)
+        job["clips"] = clips
+        job["project_output_dir"] = str(project_dir.resolve())
+        job["project_output_relative"] = str(project_dir.resolve().relative_to(self.app.config["PROJECTS_DIR"].resolve()))
+        manifest = {"schema_version": "project.v1", "project_id": job_id, "job_id": job_id, "project_display_name": job.get("project_display_name"), "project_slug": job.get("project_slug"), "creation_timestamp": job.get("created_at"), "source_reference": {"kind": (job.get("source") or {}).get("kind")}, "source_display_name": (job.get("source") or {}).get("filename"), "project_status": job.get("status"), "generation_settings": {key: (job.get("source") or {}).get(key) for key in ("max_clips", "min_duration", "max_duration", "mode")}, "layout_mode": (job.get("source") or {}).get("layout_mode"), "caption_preferences": {"enabled": bool((job.get("source") or {}).get("captions_enabled"))}, "clips": [{"clip_id": hashlib.sha256(f"clip:{job_id}:{clip.get('filename')}".encode()).hexdigest()[:32], "display_name": clip.get("title") or Path(clip.get("filename", "Short")).stem, "filename": clip.get("filename"), "start": clip.get("start"), "end": round(float(clip.get("start", 0)) + float(clip.get("duration", 0)), 3), "duration": clip.get("duration"), "media_path": f"shorts/{clip.get('filename')}"} for clip in clips], "assets": {"owned": True, "shared_source": False}}
+        atomic_json(project_dir / "metadata" / "project.json", manifest)
+        self._update(job_id, clips=clips, project_output_dir=str(project_dir.resolve()), project_output_relative=job["project_output_relative"], project_manifest_relative=f"{job['project_output_relative']}/metadata/project.json")
 
     @staticmethod
     def _thumbnail(video_path, thumbnail_path):
@@ -295,6 +359,7 @@ def create_app(test_config=None):
         INPUT_DIR=ROOT / "input",
         JOB_DIR=ROOT / "output" / "web_jobs",
         METADATA_DIR=ROOT / "output" / "projects",
+        PROJECTS_DIR=ROOT / "output" / "projects",
         STAGING_DIR=ROOT / ".web_staging",
         SECRET_KEY=uuid.uuid4().hex,
     )
@@ -302,13 +367,17 @@ def create_app(test_config=None):
         app.config.update(test_config)
         if "METADATA_DIR" not in test_config:
             app.config["METADATA_DIR"] = Path(app.config["JOB_DIR"]) / "_projects"
+        if "PROJECTS_DIR" not in test_config:
+            app.config["PROJECTS_DIR"] = app.config["METADATA_DIR"]
     app.config["INPUT_DIR"] = Path(app.config["INPUT_DIR"])
     app.config["JOB_DIR"] = Path(app.config["JOB_DIR"])
     app.config["METADATA_DIR"] = Path(app.config["METADATA_DIR"])
+    app.config["PROJECTS_DIR"] = Path(app.config.get("PROJECTS_DIR", app.config["METADATA_DIR"]))
     app.config["STAGING_DIR"] = Path(app.config["STAGING_DIR"])
     app.config["INPUT_DIR"].mkdir(parents=True, exist_ok=True)
     app.config["JOB_DIR"].mkdir(parents=True, exist_ok=True)
     app.config["METADATA_DIR"].mkdir(parents=True, exist_ok=True)
+    app.config["PROJECTS_DIR"].mkdir(parents=True, exist_ok=True)
     app.config["STAGING_DIR"].mkdir(parents=True, exist_ok=True)
     app.job_manager = JobManager(app)
     app.trash_storage = TrashStorage(app)
@@ -396,7 +465,10 @@ def create_app(test_config=None):
             source = {"kind": "existing", "video_id": existing_id, "filename": existing.name}
         else:
             source = {"kind": "url", "url": url}
-        source.update({"max_clips": max_clips, "min_duration": min_duration, "max_duration": max_duration, "mode": mode, "captions_enabled": captions_enabled, "framing_mode": framing_mode, "layout_mode": layout_mode})
+        project_name_value = str(request.form.get("project_name", "")).strip()
+        if len(project_name_value) > 120:
+            return jsonify({"error": "Project name is too long"}), 400
+        source.update({"max_clips": max_clips, "min_duration": min_duration, "max_duration": max_duration, "mode": mode, "captions_enabled": captions_enabled, "framing_mode": framing_mode, "layout_mode": layout_mode, "project_name": project_name_value})
         try:
             job = app.job_manager.submit(source)
         except Exception:
@@ -415,6 +487,65 @@ def create_app(test_config=None):
             item["project_deletion"] = app.trash_storage.project_deletion(job)
             visible.append(item)
         return jsonify({"jobs": visible})
+
+    @app.post("/api/projects/<project_id>/rename")
+    def rename_project(project_id):
+        payload = request.get_json(silent=True) or {}
+        value = str(payload.get("name", "")).strip()
+        job = next((item for item in app.job_manager.all_jobs() if hashlib.sha256(f"project:{item.get('id')}".encode()).hexdigest()[:32] == project_id), None)
+        if job is None:
+            return jsonify({"error": "Project not found"}), 404
+        if not value or len(value) > 120:
+            return jsonify({"error": "Enter a project name between 1 and 120 characters"}), 400
+        display, _ = project_name(value, "", "", job["id"])
+        app.job_manager._update(job["id"], project_display_name=display)
+        current = app.job_manager.snapshot(job["id"])
+        if current.get("project_output_dir"):
+            manifest_path = Path(current["project_output_dir"]) / "metadata" / "project.json"
+            if manifest_path.is_file():
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8")); manifest["project_display_name"] = display; atomic_json(manifest_path, manifest)
+        return jsonify({"project_display_name": display, "project_id": project_id})
+
+    @app.post("/api/projects/<project_id>/clips/<clip_id>/rename")
+    def rename_clip(project_id, clip_id):
+        value = str((request.get_json(silent=True) or {}).get("name", "")).strip()
+        job = next((item for item in app.job_manager.all_jobs() if hashlib.sha256(f"project:{item.get('id')}".encode()).hexdigest()[:32] == project_id), None)
+        if job is None:
+            return jsonify({"error": "Project not found"}), 404
+        if not value or len(value) > 80:
+            return jsonify({"error": "Enter a clip name between 1 and 80 characters"}), 400
+        target = next((clip for clip in job.get("clips", []) if clip.get("clip_id") == clip_id or hashlib.sha256(f"clip:{job['id']}:{clip.get('filename')}".encode()).hexdigest()[:32] == clip_id), None)
+        if target is None:
+            return jsonify({"error": "Clip not found"}), 404
+        display = project_name(value, "", "", job["id"])[0]
+        updated = [{**clip, "title": display} if clip is target else clip for clip in job.get("clips", [])]
+        app.job_manager._update(job["id"], clips=updated)
+        current = app.job_manager.snapshot(job["id"])
+        if current.get("project_output_dir"):
+            manifest_path = Path(current["project_output_dir"]) / "metadata" / "project.json"
+            if manifest_path.is_file():
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                for item in manifest.get("clips", []):
+                    if item.get("clip_id") == clip_id: item["display_name"] = display
+                atomic_json(manifest_path, manifest)
+        return jsonify({"clip_id": clip_id, "title": display})
+
+    @app.post("/api/projects/<project_id>/open-folder")
+    def open_project_folder(project_id):
+        job = next((item for item in app.job_manager.all_jobs() if hashlib.sha256(f"project:{item.get('id')}".encode()).hexdigest()[:32] == project_id), None)
+        if job is None:
+            return jsonify({"error": "Project not found"}), 404
+        folder = project_media_root(app, job)
+        root = Path(app.config["PROJECTS_DIR"]).resolve()
+        if folder != root and root not in folder.parents:
+            return jsonify({"error": "Project folder is outside approved output storage"}), 409
+        if not folder.is_dir():
+            return jsonify({"error": "Project output folder is not available"}), 409
+        try:
+            os.startfile(str(folder))
+        except (OSError, AttributeError) as exc:
+            return jsonify({"error": f"File Explorer could not be opened: {exc}"}), 409
+        return jsonify({"opened": True})
 
     @app.get("/api/storage/summary")
     def storage_summary():
@@ -538,6 +669,8 @@ def create_app(test_config=None):
             duration = media_duration(probe_media(source_path))
             by_name = {entry["filename"]: dict(entry) for entry in original}
             edited_manifest = []
+            project_root = project_media_root(app, snapshot)
+            edited_root = project_root / "edited" if snapshot.get("project_output_dir") else job_dir
             for edit in edits:
                 if not isinstance(edit, dict) or edit.get("filename") not in by_name:
                     raise ClipError("Unknown clip filename")
@@ -548,13 +681,19 @@ def create_app(test_config=None):
                 entry = by_name[edit["filename"]]
                 entry["start"] = round(start, 3)
                 entry["duration"] = round(min(end, duration) - start, 3)
+                if snapshot.get("project_output_dir"):
+                    stem = Path(entry.get("filename", "short.mp4")).stem
+                    version = 2
+                    while (edited_root / f"{stem}_v{version:02d}.mp4").exists():
+                        version += 1
+                    entry["filename"] = f"{stem}_v{version:02d}.mp4"
                 if (snapshot.get("source") or {}).get("framing_mode") == "smart":
                     entry["framing"] = analyze_reframe(source_path, entry["start"], entry["duration"])
                 layout_mode = (snapshot.get("source") or {}).get("layout_mode", "solo_focus")
                 if layout_mode != "solo_focus":
                     entry["layout"] = analyze_layout(source_path, entry["start"], entry["duration"], layout_mode)
                 edited_manifest.append(entry)
-            edited_dir = safe_child(job_dir, f"clips-edited-{uuid.uuid4().hex}")
+            edited_dir = safe_child(edited_root, f"clips-edited-{uuid.uuid4().hex}" if not snapshot.get("project_output_dir") else "edited")
             edited_manifest_path = safe_child(job_dir, f"manifest-edited-{uuid.uuid4().hex}.json")
             edited_manifest_path.write_text(json.dumps(edited_manifest, indent=2) + "\n", encoding="utf-8")
             results = run_batch(source_path, edited_manifest_path, edited_dir)
@@ -566,7 +705,8 @@ def create_app(test_config=None):
                 clip_path = safe_child(edited_dir, entry["filename"])
                 framing = entry.get("framing") or {}
                 layout = entry.get("layout") or {}
-                clips.append({**entry, **metadata_summary(clip_path), "trash_item_id": app.trash_storage._item_id(job_id, entry["filename"]), "media_url": f"/media/{job_id}/{edited_dir.name}/{entry['filename']}", "framing_mode": framing.get("mode", "center_crop"), "framing_fallback": bool(framing.get("fallback", False)), "framing_reason": framing.get("reason"), "face_detected": bool(framing.get("face_detected", False)), "tracking_applied": bool(framing.get("tracking_applied", False)), "center_fallback": bool(framing.get("center_fallback", False)), "face_samples": int(framing.get("face_samples", 0)), "face_detections": int(framing.get("face_detections", 0)), "face_track_count": int(framing.get("face_track_count", 0)), "subject_switches": int(framing.get("subject_switches", 0)), "active_speaker_evidence": framing.get("active_speaker_evidence"), "layout_mode": layout.get("mode", "solo_focus"), "layout_requested": layout.get("requested_mode", "solo_focus"), "layout_fallback": bool(layout.get("fallback", False)), "layout_reason": layout.get("reason")})
+                media_path = f"project/edited/{entry['filename']}" if snapshot.get("project_output_dir") else f"{edited_dir.name}/{entry['filename']}"
+                clips.append({**entry, **metadata_summary(clip_path), "trash_item_id": app.trash_storage._item_id(job_id, entry["filename"]), "media_url": f"/media/{job_id}/{media_path}", "framing_mode": framing.get("mode", "center_crop"), "framing_fallback": bool(framing.get("fallback", False)), "framing_reason": framing.get("reason"), "face_detected": bool(framing.get("face_detected", False)), "tracking_applied": bool(framing.get("tracking_applied", False)), "center_fallback": bool(framing.get("center_fallback", False)), "face_samples": int(framing.get("face_samples", 0)), "face_detections": int(framing.get("face_detections", 0)), "face_track_count": int(framing.get("face_track_count", 0)), "subject_switches": int(framing.get("subject_switches", 0)), "active_speaker_evidence": framing.get("active_speaker_evidence"), "layout_mode": layout.get("mode", "solo_focus"), "layout_requested": layout.get("requested_mode", "solo_focus"), "layout_fallback": bool(layout.get("fallback", False)), "layout_reason": layout.get("reason")})
             records = list(snapshot.get("export_records") or [])
             records.append({"kind": "boundary-edit", "created_at": utc_now(), "directory": edited_dir.name, "filenames": [entry["filename"] for entry in edited_manifest]})
             app.job_manager._update(job_id, export_records=records)
@@ -576,14 +716,14 @@ def create_app(test_config=None):
 
     @app.get("/media/<job_id>/<path:relative_path>")
     def media(job_id, relative_path):
-        job_dir = safe_child(app.config["JOB_DIR"], job_id)
-        file_path = safe_child(job_dir, relative_path)
         snapshot = app.job_manager.snapshot(job_id)
+        job_dir = project_media_root(app, snapshot or {"id": job_id})
+        file_path = safe_child(job_dir, relative_path.removeprefix("project/") if relative_path.startswith("project/") else relative_path)
         if snapshot and any(clip.get("trashed") and clip.get("filename") == Path(relative_path).name for clip in snapshot.get("clips", [])):
             return jsonify({"error": "Media is in Trash"}), 404
         if not file_path.is_file() or file_path.suffix.lower() not in {".mp4", ".jpg", ".srt", ".ass", ".vtt"}:
             return jsonify({"error": "Media not found"}), 404
-        return send_from_directory(job_dir, relative_path, as_attachment=False)
+        return send_from_directory(job_dir, relative_path.removeprefix("project/") if relative_path.startswith("project/") else relative_path, as_attachment=False)
 
     @app.post("/api/jobs/<job_id>/captions")
     def captions(job_id):
@@ -593,6 +733,7 @@ def create_app(test_config=None):
         if snapshot.get("status") != "complete":
             return jsonify({"error": "Only completed jobs can export captions"}), 409
         job_dir = safe_child(app.config["JOB_DIR"], job_id)
+        media_root = project_media_root(app, snapshot)
         transcript_path = safe_child(job_dir, "transcript.json")
         if not transcript_path.is_file():
             reason = (snapshot.get("detection") or {}).get("reason", "transcription was unavailable")
@@ -610,20 +751,21 @@ def create_app(test_config=None):
             style = validate_style(payload.get("style"))
             transcript = json.loads(transcript_path.read_text(encoding="utf-8"))
             items = transcript_captions(transcript, entry["start"], entry["start"] + entry["duration"])
-            target = safe_child(job_dir, "captions")
+            target = safe_child(media_root, "captions")
             target.mkdir(exist_ok=True)
             stem = Path(filename).stem + "-" + uuid.uuid4().hex[:10]
+            caption_prefix = f"/media/{job_id}/project/captions" if snapshot.get("project_output_dir") else f"/media/{job_id}/captions"
             response = {"captions": items, "caption_available": bool(items), "caption_status": "Captions ready" if items else "No transcript text in this clip"}
-            vtt = target / f"{stem}.vtt"; write_vtt(items, vtt); response["vtt_url"] = f"/media/{job_id}/captions/{vtt.name}"
+            vtt = target / f"{stem}.vtt"; write_vtt(items, vtt); response["vtt_url"] = f"{caption_prefix}/{vtt.name}"
             if fmt in {"srt", "both"}:
-                out = target / f"{stem}.srt"; write_srt(items, out); response["srt_url"] = f"/media/{job_id}/captions/{out.name}"
+                out = target / f"{stem}.srt"; write_srt(items, out); response["srt_url"] = f"{caption_prefix}/{out.name}"
             if fmt in {"ass", "both"} or payload.get("burn"):
-                out = target / f"{stem}.ass"; write_ass(items, out, style); response["ass_url"] = f"/media/{job_id}/captions/{out.name}"
+                out = target / f"{stem}.ass"; write_ass(items, out, style); response["ass_url"] = f"{caption_prefix}/{out.name}"
             if payload.get("burn"):
-                source = safe_child(job_dir, "clips") / filename
+                source = safe_child(media_root, "shorts" if (media_root / "shorts").is_dir() else "clips") / filename
                 if not source.is_file(): raise ClipError("Clip source is unavailable")
                 out = target / f"{stem}-captioned.mp4"; burn_subtitles(source, response.get("ass_url") and target / Path(response["ass_url"]).name, out)
-                response["burned_url"] = f"/media/{job_id}/captions/{out.name}"; response["display_media_url"] = response["burned_url"]
+                response["burned_url"] = f"{caption_prefix}/{out.name}"; response["display_media_url"] = response["burned_url"]
             exports = list(snapshot.get("caption_exports") or [])
             exports.append({"created_at": utc_now(), "filename": filename, "vtt": response.get("vtt_url"), "srt": response.get("srt_url"), "ass": response.get("ass_url"), "burned": response.get("burned_url")})
             app.job_manager._update(job_id, caption_exports=exports)
@@ -653,6 +795,9 @@ def public_job(job):
     if result.get("project_trashed") or result.get("project_deleted"):
         return {"id": result.get("id"), "status": "trashed", "project_trashed": bool(result.get("project_trashed")), "project_deleted": bool(result.get("project_deleted")), "clips": [], "source": {}}
     result.pop("input_path", None)
+    result.pop("project_output_dir", None)
+    if not result.get("project_display_name"):
+        result["project_display_name"] = project_name("", "", (result.get("source") or {}).get("filename"), result.get("id", ""))[0]
     source = dict(result.get("source") or {})
     source.pop("path", None)
     result["source"] = source
@@ -665,6 +810,9 @@ def public_job(job):
         for clip in active_clips:
             if isinstance(clip, dict) and clip.get("filename") and not clip.get("trash_item_id"):
                 clip["trash_item_id"] = hashlib.sha256(f"clip:{job.get('id')}:{clip['filename']}".encode()).hexdigest()[:32]
+            if isinstance(clip, dict) and clip.get("filename"):
+                clip.setdefault("clip_id", hashlib.sha256(f"clip:{job.get('id')}:{clip['filename']}".encode()).hexdigest()[:32])
+                clip.setdefault("title", Path(clip["filename"]).stem)
         result["clips"] = active_clips
     return result
 

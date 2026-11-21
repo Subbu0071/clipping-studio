@@ -62,7 +62,7 @@ class TrashStorage:
         if not candidate.is_absolute():
             raise ClipError("Managed paths must be absolute")
         candidate = candidate.resolve(strict=False)
-        roots = [Path(self.app.config["JOB_DIR"]).resolve(), Path(self.app.config["METADATA_DIR"]).resolve(), self.root]
+        roots = [Path(self.app.config["JOB_DIR"]).resolve(), Path(self.app.config["METADATA_DIR"]).resolve(), Path(self.app.config.get("PROJECTS_DIR", self.app.config["METADATA_DIR"])).resolve(), self.root]
         if not any(candidate == root or root in candidate.parents for root in roots):
             raise ClipError("Path is outside generated application storage")
         if not allow_missing and not candidate.is_file():
@@ -73,7 +73,7 @@ class TrashStorage:
 
     def _managed_dir(self, path, allow_missing=False):
         candidate = Path(path).resolve(strict=False)
-        roots = [Path(self.app.config["JOB_DIR"]).resolve(), self.root]
+        roots = [Path(self.app.config["JOB_DIR"]).resolve(), Path(self.app.config.get("PROJECTS_DIR", self.app.config["METADATA_DIR"])).resolve(), self.root]
         if not any(candidate == root or root in candidate.parents for root in roots):
             raise ClipError("Path is outside generated application storage")
         if not allow_missing and not candidate.is_dir():
@@ -84,6 +84,15 @@ class TrashStorage:
 
     def _item_id(self, job_id, filename):
         return hashlib.sha256(f"clip:{job_id}:{filename}".encode()).hexdigest()[:32]
+
+    def _project_root(self, job):
+        configured = job.get("project_output_dir")
+        if configured:
+            candidate = Path(configured).resolve()
+            root = Path(self.app.config.get("PROJECTS_DIR", self.app.config["METADATA_DIR"])).resolve()
+            if candidate == root or root in candidate.parents:
+                return candidate
+        return (Path(self.app.config["JOB_DIR"]) / job["id"]).resolve()
 
     def inventory(self):
         items = []
@@ -96,14 +105,15 @@ class TrashStorage:
                 filename = clip.get("filename")
                 if not filename or Path(filename).name != filename:
                     continue
-                path = Path(self.app.config["JOB_DIR"]) / job["id"] / "clips" / filename
+                root = self._project_root(job)
+                path = root / ("shorts" if (root / "shorts").is_dir() else "clips") / filename
                 try:
                     path = self._managed(path)
                 except ClipError:
                     continue
                 related = []
                 stem = Path(filename).stem
-                for directory, pattern in ((path.parent.parent / "captions", f"{stem}*"), (path.parent.parent / "thumbs", f"*")):
+                for directory, pattern in ((root / "captions", f"{stem}*"), (root / ("thumbnails" if (root / "thumbnails").is_dir() else "thumbs"), f"*")):
                     if directory.is_dir():
                         related.extend(p for p in directory.glob(pattern) if p.is_file() and not p.is_symlink())
                 items.append({"id": self._item_id(job["id"], filename), "type": "generated_reel", "job_id": job["id"], "filename": filename, "path": str(path), "_related_paths": [str(p) for p in related], "size": sum(p.stat().st_size for p in [path, *related]), "related_count": len(related), "state": "active"})
@@ -196,13 +206,13 @@ class TrashStorage:
             job_id = job.get("id", "")
             if not isinstance(job_id, str) or len(job_id) != 32 or any(c not in "0123456789abcdef" for c in job_id):
                 continue
-            path = (Path(self.app.config["JOB_DIR"]) / job_id).resolve()
+            path = self._project_root(job)
             metadata = (Path(self.app.config["METADATA_DIR"]) / job_id / "job.json").resolve()
             if metadata.is_symlink() or (not metadata.is_file() and not path.is_dir()):
                 continue
             files = [p for p in path.rglob("*") if p.is_file() and not p.is_symlink()] if path.is_dir() else []
             status = job.get("status")
-            items.append({"id": hashlib.sha256(f"project:{job_id}".encode()).hexdigest()[:32], "type": "project", "job_id": job_id, "name": job.get("source", {}).get("filename") or f"Project {job_id[:8]}", "clip_count": len([c for c in job.get("clips", []) if not c.get("trashed")]), "size": sum(p.stat().st_size for p in files), "state": "active", "deletion_allowed": status not in {"queued", "running"}, "deletion_reason": "Project is processing; wait until it finishes" if status in {"queued", "running"} else "Move project and its generated assets to Trash"})
+            items.append({"id": hashlib.sha256(f"project:{job_id}".encode()).hexdigest()[:32], "type": "project", "job_id": job_id, "name": job.get("project_display_name") or job.get("source", {}).get("filename") or f"Project {job_id[:8]}", "clip_count": len([c for c in job.get("clips", []) if not c.get("trashed")]), "size": sum(p.stat().st_size for p in files), "state": "active", "deletion_allowed": status not in {"queued", "running"}, "deletion_reason": "Project is processing; wait until it finishes" if status in {"queued", "running"} else "Move project and its generated assets to Trash"})
         return items
 
     def project_deletion(self, job):
@@ -232,7 +242,7 @@ class TrashStorage:
                 raise ClipError("Cannot trash an active project")
             if any(record.get("type") == "generated_reel" and record.get("job_id") == item["job_id"] for record in self._records()):
                 raise ClipError("Project contains a clip already in Trash; restore it before moving the project")
-            source = self._managed_dir(Path(self.app.config["JOB_DIR"]) / item["job_id"], allow_missing=True)
+            source = self._managed_dir(self._project_root(job), allow_missing=True)
             trash_id = uuid.uuid4().hex
             destination = self.root / trash_id / "payload" / item["job_id"]
             record = {**item, "trash_id": trash_id, "state": "moving", "deleted_at": _now(), "path": str(source), "trash_path": str(destination)}

@@ -58,6 +58,9 @@
         row.append(label, button); card?.insertBefore(row, card.querySelector("[data-open-job]"));
       });
       if (card) {
+        const heading = card.querySelector("h3"); if (heading && job.project_display_name) heading.textContent = job.project_display_name;
+        const rename = document.createElement("button"); rename.className = "text-button"; rename.type = "button"; rename.textContent = "Rename Project"; rename.addEventListener("click", () => renameProject(job)); card.append(rename);
+        if (job.project_output_relative) { const folder = document.createElement("button"); folder.className = "text-button"; folder.type = "button"; folder.textContent = "Open Output Folder"; folder.addEventListener("click", () => openOutputFolder(job)); card.append(folder); }
         const capability = job.project_deletion || { allowed: false, reason: "Project ownership could not be validated safely" };
         const button = document.createElement("button"); button.className = "text-button danger-button"; button.type = "button"; button.innerHTML = "<span aria-hidden=\"true\">🗑</span> Delete Project"; button.disabled = !capability.allowed || !job.project_id; button.title = capability.reason;
         button.setAttribute("aria-label", button.disabled ? `Delete Project unavailable: ${capability.reason}` : "Delete Project");
@@ -95,6 +98,7 @@
         ? "Smart Reframe unavailable — center crop used"
         : "Standard center crop";
       card.querySelector(".clip-info")?.prepend(status);
+      const rename = document.createElement("button"); rename.className = "caption-button"; rename.type = "button"; rename.textContent = "Rename clip"; rename.addEventListener("click", () => renameClip(clip)); card.querySelector(".clip-info")?.append(rename);
     });
     $$(".caption-toggle").forEach((button) => button.addEventListener("click", () => toggleCaptions(button)));
     $$('[data-caption]').forEach((button) => button.addEventListener("click", () => exportCaptions(button.dataset.caption, button)));
@@ -112,6 +116,9 @@
   function confirmAction(message, action) { const dialog = document.createElement("dialog"); dialog.innerHTML = `<form method="dialog"><p>${escape(message)}</p><button value="cancel">Cancel</button><button value="confirm">Confirm</button></form>`; document.body.append(dialog); dialog.addEventListener("close", () => { const confirmed = dialog.returnValue === "confirm"; dialog.remove(); if (confirmed) action().catch(error => showError(error.message)); }); dialog.showModal(); }
   function moveToTrash(itemId) { confirmAction(`Move ${itemId.slice(0, 8)}… to Trash?`, () => api("/api/trash/move", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({item_id:itemId})}).then((result) => { const failed = (result.results || []).filter((entry) => !entry.ok); if (failed.length) throw new Error(failed.map((entry) => entry.error || "Move failed").join("; ")); diag("error", "Clip moved to Trash"); return loadWorkspace(); }).then(() => state.jobId ? openJob(state.jobId, false) : null).then(loadTrash)); }
   function deleteProject(job) { confirmAction(`Move project ${job.source?.filename || job.id.slice(0, 8)} and ${job.clips?.length || 0} generated clip(s) to Trash?`, () => api("/api/trash/projects/move", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({project_id:job.project_id})}).then(loadWorkspace).then(loadTrash)); }
+  function renameProject(job) { const name = window.prompt("Project name", job.project_display_name || job.source?.filename || ""); if (name === null) return; api(`/api/projects/${job.project_id}/rename`, {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name})}).then(loadWorkspace).catch(e => showError(e.message)); }
+  function renameClip(clip) { const name = window.prompt("Clip name", clip.title || clip.filename || ""); if (name === null || !state.jobId) return; api(`/api/projects/${state.jobs.find((job) => job.id === state.jobId)?.project_id}/clips/${clip.clip_id}/rename`, {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name})}).then(() => openJob(state.jobId, false)).catch(e => showError(e.message)); }
+  function openOutputFolder(job) { api(`/api/projects/${job.project_id}/open-folder`, {method:"POST"}).catch(e => showError(e.message)); }
 
   async function loadTrashProjects() { try { const data = await api("/api/trash/projects"); html("#trash-projects", data.items.map(item => `<article class="library-card"><span class="eyebrow">TRASHED PROJECT</span><h3>${escape(item.name)}</h3><p>${item.clip_count} generated clip(s) · ${escape(item.deleted_at || "")}</p><button class="text-button" data-restore-project="${item.trash_id}">Restore Project</button><button class="text-button danger-button" data-delete-project="${item.trash_id}">Permanently Delete Project</button></article>`).join("")); $$('[data-restore-project]').forEach(b => b.addEventListener("click", () => api("/api/trash/projects/restore", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({trash_id:b.dataset.restoreProject})}).then(loadWorkspace).then(loadTrashProjects).catch(e => showError(e.message)))); $$('[data-delete-project]').forEach(b => b.addEventListener("click", () => confirmAction("Permanently delete this project and its generated assets? This is irreversible.", () => api("/api/trash/projects/permanent-delete", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({trash_id:b.dataset.deleteProject,confirmed:true})}).then(loadTrashProjects).catch(e => showError(e.message))))); } catch (error) { showError(error.message); } }
   function toggleCaptions(button) {
@@ -162,13 +169,14 @@
     else if (state.mode === "existing") { if (!$("#existing-input").value) return showError("Choose an existing video."); body.append("existing_id", $("#existing-input").value); }
     else { const url = $("#url-input").value.trim(); if (!url) return showError("Enter an authorized URL."); body.append("url", url); }
     ["max-clips", "min-duration", "max-duration"].forEach((id) => body.append(id.replace(/-/g, "_"), $("#" + id).value));
-    body.append("mode", $("#detection-mode").value); body.append("framing_mode", $("#framing-mode")?.value || "center"); body.append("layout_mode", $("#layout-mode")?.value || "solo_focus"); body.append("captions_enabled", $("#captions-enabled").checked ? "1" : "0");
+    body.append("mode", $("#detection-mode").value); body.append("framing_mode", $("#framing-mode")?.value || "center"); body.append("layout_mode", $("#layout-mode")?.value || "solo_focus"); body.append("captions_enabled", $("#captions-enabled").checked ? "1" : "0"); body.append("project_name", $("#project-name")?.value.trim() || "");
     $("#generate-button").disabled = true; $("#processing-bar")?.classList.remove("hidden"); diag("submit", "sending");
     try { const { job } = await api("/api/jobs", { method:"POST", body }); pollJob(job.id); }
     catch (error) { $("#generate-button").disabled = false; $("#processing-bar")?.classList.add("hidden"); showError(error.message); }
   }
 
   function switchSourceMode() { ["file","existing","url"].forEach((mode) => $("#" + mode + "-mode")?.classList.toggle("hidden", state.mode !== mode)); $$(".tab").forEach((tab) => tab.classList.toggle("active", tab.dataset.mode === state.mode)); }
+  function ensureProjectNameControl() { if ($("#project-name")) return; const anchor = $("#max-clips")?.closest(".form-grid"); if (!anchor) return; const label = document.createElement("label"); label.innerHTML = '<span class="field-label">PROJECT NAME</span><input class="text-input" id="project-name" maxlength="120" placeholder="Suggested from the source title">'; anchor.parentNode.insertBefore(label, anchor); }
 
   async function exportEdits() {
     if (!state.jobId) return;
@@ -221,7 +229,7 @@
     $$(".library-tab").forEach((button) => button.addEventListener("click", () => { $$(".library-tab").forEach((tab) => tab.classList.remove("active")); button.classList.add("active"); $("#library-projects").classList.toggle("hidden", button.dataset.libraryTab !== "projects"); $("#library-videos").classList.toggle("hidden", button.dataset.libraryTab !== "videos"); }));
     $("#job-form").addEventListener("submit", submitJob); $("#export-edits").addEventListener("click", exportEdits); $("#refresh-button").addEventListener("click", () => { stopPolling(); loadWorkspace(); });
     $("#file-input").addEventListener("change", (event) => { if (event.target.files[0]) text("#file-label", event.target.files[0].name); });
-    ensureFramingControl(); ensureLayoutControl(); ensureTrashView(); showView("dashboard"); loadWorkspace();
+    ensureFramingControl(); ensureLayoutControl(); ensureTrashView(); showView("dashboard"); loadWorkspace(); ensureProjectNameControl();
   }
   init();
 })();
