@@ -138,6 +138,9 @@ class DashboardApiTests(unittest.TestCase):
         edited_caption = self.client.post(f"/api/jobs/{job_id}/captions", json={"filename": entry["filename"], "format": "both", "captions": [{"start": 0, "end": 0.5, "text": "Edited caption"}]})
         self.assertEqual(edited_caption.status_code, 200)
         self.assertIn("Edited caption", self.client.get(edited_caption.get_json()["srt_url"]).get_data(as_text=True))
+        saved = self.app.job_manager.snapshot(job_id)["caption_exports"][-1]
+        self.assertEqual(saved["captions"][0]["text"], "Edited caption")
+        self.assertIn("style", saved)
 
         basic_id = "basic-caption-test"
         self.app.job_manager.jobs[basic_id] = {"id": basic_id, "status": "complete", "source": {}, "clips": [entry], "error": None, "detection": {"mode": "basic", "fallback": True, "reason": "no audio"}}

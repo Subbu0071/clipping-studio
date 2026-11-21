@@ -787,7 +787,7 @@ def create_app(test_config=None):
                 out = target / f"{stem}-captioned.mp4"; burn_subtitles(source, response.get("ass_url") and target / Path(response["ass_url"]).name, out)
                 response["burned_url"] = f"{caption_prefix}/{out.name}"; response["display_media_url"] = response["burned_url"]
             exports = list(snapshot.get("caption_exports") or [])
-            exports.append({"created_at": utc_now(), "filename": filename, "vtt": response.get("vtt_url"), "srt": response.get("srt_url"), "ass": response.get("ass_url"), "burned": response.get("burned_url")})
+            exports.append({"created_at": utc_now(), "filename": filename, "captions": items, "style": style, "vtt": response.get("vtt_url"), "srt": response.get("srt_url"), "ass": response.get("ass_url"), "burned": response.get("burned_url")})
             app.job_manager._update(job_id, caption_exports=exports)
             return jsonify(response)
         except (ClipError, OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
