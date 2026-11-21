@@ -2,6 +2,7 @@ param([int]$PreferredPort = 5002)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $expectedVersion = 'phase8.2'
+$expectedHealthContract = 'phase8.2-trash-sync-1'
 Set-Location -LiteralPath $projectRoot
 $appPath = Join-Path $projectRoot 'app.py'
 $venvPython = Join-Path $projectRoot '.venv\Scripts\python.exe'
@@ -30,6 +31,7 @@ function Get-ReadinessFailure([string]$BaseUrl, [int]$ExpectedPort) {
   catch { return "health request failed" }
   if (-not $health.ok) { return "health.ok is not true" }
   if ($health.version -ne $expectedVersion) { return "version mismatch: expected $expectedVersion, got $($health.version)" }
+  if ($health.health_contract -ne $expectedHealthContract) { return "health contract mismatch: expected $expectedHealthContract, got $($health.health_contract)" }
   if ($health.instance_id -ne $expectedInstanceId) { return "instance_id mismatch: expected $expectedInstanceId, got $($health.instance_id)" }
   if (-not ($health.PSObject.Properties.Name -contains 'port')) { return "health.port missing" }
   if ("$($health.port)" -ne "$ExpectedPort") { return "port mismatch: expected $ExpectedPort, got $($health.port)" }

@@ -1,7 +1,7 @@
 import unittest
 from pathlib import Path
 
-from app import APP_INSTANCE_ID, APP_VERSION, create_app
+from app import APP_INSTANCE_ID, APP_VERSION, HEALTH_CONTRACT, create_app
 
 
 class FrontendSmokeTests(unittest.TestCase):
@@ -49,6 +49,7 @@ class FrontendSmokeTests(unittest.TestCase):
         health = client.get("/api/health").get_json()
         self.assertEqual(health["version"], APP_VERSION)
         self.assertEqual(health["instance_id"], APP_INSTANCE_ID)
+        self.assertEqual(health["health_contract"], HEALTH_CONTRACT)
         self.assertIn("port", health)
         expectations = {
             "/static/js/app.js": ("javascript", "verifyMarkup"),

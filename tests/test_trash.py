@@ -59,6 +59,15 @@ class TrashStorageTests(unittest.TestCase):
         job_after_delete = self.client.get(f"/api/jobs/{self.job_id}").get_json()["job"]
         self.assertEqual([clip["filename"] for clip in job_after_delete["clips"]], ["highlight_02.mp4"])
 
+    def test_deleted_clip_stays_hidden_after_app_restart(self):
+        item = self.app.trash_storage.inventory()[0]
+        moved = self.client.post("/api/trash/move", json={"item_id": item["id"]}).get_json()["results"][0]["item"]
+        self.assertEqual(self.client.post("/api/trash/permanent-delete", json={"trash_id": moved["trash_id"], "confirmed": True}).status_code, 200)
+        restarted = create_app({"TESTING": True, "INPUT_DIR": Path(self.temp.name) / "input", "JOB_DIR": Path(self.temp.name) / "jobs", "METADATA_DIR": Path(self.temp.name) / "projects", "STAGING_DIR": Path(self.temp.name) / "staging", "MIN_FREE_BYTES": 0})
+        job = restarted.test_client().get(f"/api/jobs/{self.job_id}").get_json()["job"]
+        self.assertEqual(job["clips"], [])
+        self.assertEqual(job["trashed_clip_count"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

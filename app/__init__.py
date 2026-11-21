@@ -30,6 +30,7 @@ from core.layouts import analyze_layout, validate_layout_mode
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_VERSION = "phase8.2"
+HEALTH_CONTRACT = "phase8.2-trash-sync-1"
 APP_INSTANCE_ID = hashlib.sha256(str(ROOT.resolve()).lower().encode("utf-8")).hexdigest()[:16]
 VIDEO_EXTENSIONS = {".avi", ".m4v", ".mkv", ".mov", ".mp4", ".webm"}
 
@@ -336,7 +337,7 @@ def create_app(test_config=None):
     def health():
         usage = shutil.disk_usage(app.config["INPUT_DIR"])
         port = request.environ.get("SERVER_PORT") or request.host.rsplit(":", 1)[-1]
-        return jsonify({"ok": True, "version": APP_VERSION, "instance_id": APP_INSTANCE_ID, "port": str(port), "free_bytes": usage.free, "upload_limit_bytes": app.config["MAX_CONTENT_LENGTH"]})
+        return jsonify({"ok": True, "version": APP_VERSION, "health_contract": HEALTH_CONTRACT, "instance_id": APP_INSTANCE_ID, "port": str(port), "free_bytes": usage.free, "upload_limit_bytes": app.config["MAX_CONTENT_LENGTH"]})
 
     @app.get("/api/settings")
     def settings():
