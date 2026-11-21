@@ -1,5 +1,5 @@
 (() => {
-  const state = { mode: "file", jobs: [], clips: [], jobId: null, polling: null, trashSelection: new Set(), trashBusy: false };
+  const state = { mode: "file", jobs: [], clips: [], jobId: null, polling: null, selectedClip: 0, trashSelection: new Set(), trashBusy: false };
   const terminal = new Set(["complete", "failed", "interrupted", "cancelled"]);
   const $ = (selector) => document.querySelector(selector);
   const $$ = (selector) => [...document.querySelectorAll(selector)];
@@ -107,8 +107,22 @@
     });
     $$(".caption-toggle").forEach((button) => button.addEventListener("click", () => toggleCaptions(button)));
     $$('[data-caption]').forEach((button) => button.addEventListener("click", () => exportCaptions(button.dataset.caption, button)));
-    $$(".clip-card").forEach((card, index) => { const id = state.clips[index]?.trash_item_id; if (id) { const button = document.createElement("button"); button.className = "caption-button"; button.textContent = "Move to Trash"; button.addEventListener("click", () => moveToTrash(id)); card.querySelector(".clip-info")?.append(button); } });
+    $$(".clip-card").forEach((card, index) => { const id = state.clips[index]?.trash_item_id; if (id) { const button = document.createElement("button"); button.className = "caption-button"; button.textContent = "Move to Trash"; button.addEventListener("click", () => moveToTrash(id)); card.querySelector(".clip-info")?.append(button); } card.addEventListener("click", (event) => { if (!event.target.closest("button,a,input")) { state.selectedClip = index; renderEditorWorkspace(); } }); });
+    renderEditorWorkspace();
   }
+
+  function ensureEditorWorkspace() {
+    if ($("#editor-workspace")) return;
+    const gallery = $("#gallery"); if (!gallery) return;
+    const panel = document.createElement("section"); panel.id = "editor-workspace"; panel.className = "surface-panel editor-workspace";
+    panel.innerHTML = '<div class="editor-workspace-head"><div><span class="eyebrow violet">SELECTED CLIP</span><h3 id="editor-selected-name">No clip selected</h3><small id="editor-time-label">Source-relative timeline</small></div><button class="primary-button compact" id="editor-export-selected" type="button">Export selected</button></div><video id="editor-preview" class="editor-preview" controls preload="metadata"></video><div class="editor-timeline"><div class="timeline-ruler"><span>0s</span><span id="editor-range-label">—</span></div><input id="editor-playhead" type="range" min="0" max="1" step=".01" value="0" aria-label="Timeline playhead"><div class="editor-trim-row"><label>Start <input id="editor-start" type="number" step=".01"></label><label>End <input id="editor-end" type="number" step=".01"></label><span id="editor-caption-state">Captions unavailable</span></div></div><div class="editor-inspector"><b>Inspector</b><span id="editor-caption-detail">Select a clip to inspect captions and export settings.</span></div>';
+    gallery.parentNode.insertBefore(panel, gallery);
+    $("#editor-export-selected").addEventListener("click", exportEdits);
+    $("#editor-start").addEventListener("input", () => updateEditorRange("start")); $("#editor-end").addEventListener("input", () => updateEditorRange("end"));
+    $("#editor-playhead").addEventListener("input", () => { const video = $("#editor-preview"); if (video) video.currentTime = Number($("#editor-playhead").value); });
+  }
+  function updateEditorRange(field) { const clip = state.clips[state.selectedClip]; if (!clip) return; const start = Number($("#editor-start").value), end = Number($("#editor-end").value); if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return; const input = $(`[data-index="${state.selectedClip}"][data-field="${field}"]`); if (input) input.value = field === "start" ? start : end; const video = $("#editor-preview"); if (video && field === "start") video.currentTime = Math.max(0, start - Number(clip.start || 0)); text("#editor-range-label", `${start.toFixed(2)}s — ${end.toFixed(2)}s`); }
+  function renderEditorWorkspace() { ensureEditorWorkspace(); const clip = state.clips[state.selectedClip]; if (!clip) return; text("#editor-selected-name", clip.title || clip.filename); text("#editor-time-label", "Source-relative timeline · export rerenders from original"); const preview = $("#editor-preview"); if (preview && preview.dataset.clip !== clip.media_url) { preview.src = clip.display_media_url || clip.media_url; preview.dataset.clip = clip.media_url; preview.load(); } const start = Number(clip.start || 0), end = start + Number(clip.duration || 0); $("#editor-start").value = start; $("#editor-end").value = end; $("#editor-playhead").max = Math.max(.01, end - start); $("#editor-playhead").value = 0; text("#editor-range-label", `${start.toFixed(2)}s — ${end.toFixed(2)}s`); text("#editor-caption-state", clip.caption_available ? "Captions available" : "Captions unavailable"); text("#editor-caption-detail", clip.caption_available ? "Timed captions are available through the existing caption export controls." : "No transcript-backed captions are available for this clip."); }
 
   function ensureTrashView() {
     if ($("#view-trash")) return;
