@@ -703,7 +703,7 @@ def create_app(test_config=None):
                 if layout_mode != "solo_focus":
                     entry["layout"] = analyze_layout(source_path, entry["start"], entry["duration"], layout_mode)
                 edited_manifest.append(entry)
-            edited_dir = safe_child(edited_root, f"clips-edited-{uuid.uuid4().hex}" if not snapshot.get("project_output_dir") else "edited")
+            edited_dir = safe_child(edited_root, f"clips-edited-{uuid.uuid4().hex}" if not snapshot.get("project_output_dir") else ".")
             edited_manifest_path = safe_child(job_dir, f"manifest-edited-{uuid.uuid4().hex}.json")
             edited_manifest_path.write_text(json.dumps(edited_manifest, indent=2) + "\n", encoding="utf-8")
             results = run_batch(source_path, edited_manifest_path, edited_dir)
@@ -729,6 +729,11 @@ def create_app(test_config=None):
         snapshot = app.job_manager.snapshot(job_id)
         job_dir = project_media_root(app, snapshot or {"id": job_id})
         file_path = safe_child(job_dir, relative_path.removeprefix("project/") if relative_path.startswith("project/") else relative_path)
+        if not file_path.is_file() and relative_path.startswith("project/edited/"):
+            legacy_edited = safe_child(job_dir, "edited/edited/" + relative_path.removeprefix("project/edited/"))
+            if legacy_edited.is_file():
+                file_path = legacy_edited
+                relative_path = "project/edited/edited/" + relative_path.removeprefix("project/edited/")
         if snapshot and any(clip.get("trashed") and clip.get("filename") == Path(relative_path).name for clip in snapshot.get("clips", [])):
             return jsonify({"error": "Media is in Trash"}), 404
         if not file_path.is_file() or file_path.suffix.lower() not in {".mp4", ".jpg", ".srt", ".ass", ".vtt"}:
