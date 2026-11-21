@@ -616,6 +616,12 @@ def public_job(job):
     source = dict(result.get("source") or {})
     source.pop("path", None)
     result["source"] = source
+    # Trashed reels remain in persisted history, but are not active editor or
+    # gallery media. The Trash API is the authoritative history for them.
+    clips = result.get("clips")
+    if isinstance(clips, list):
+        result["trashed_clip_count"] = sum(1 for clip in clips if isinstance(clip, dict) and clip.get("trashed"))
+        result["clips"] = [clip for clip in clips if not isinstance(clip, dict) or not clip.get("trashed")]
     return result
 
 

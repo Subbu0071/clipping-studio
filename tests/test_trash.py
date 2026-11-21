@@ -44,6 +44,21 @@ class TrashStorageTests(unittest.TestCase):
         self.assertIn("source_video_storage", self.client.get("/api/storage/summary").get_json())
         self.assertEqual(self.client.post("/api/trash/empty", json={}).status_code, 400)
 
+    def test_trashed_clip_is_hidden_from_job_and_editor_lists_but_sibling_remains(self):
+        sibling = Path(self.temp.name) / "jobs" / self.job_id / "clips" / "highlight_02.mp4"
+        sibling.write_bytes(b"sibling")
+        self.app.job_manager.jobs[self.job_id]["clips"].append({"filename": sibling.name, "media_url": "/media/a/clips/highlight_02.mp4"})
+        item = next(item for item in self.app.trash_storage.inventory() if item["filename"] == "highlight_01.mp4")
+        response = self.client.post("/api/trash/move", json={"item_id": item["id"]})
+        self.assertEqual(response.status_code, 200)
+        job = self.client.get(f"/api/jobs/{self.job_id}").get_json()["job"]
+        self.assertEqual([clip["filename"] for clip in job["clips"]], ["highlight_02.mp4"])
+        self.assertEqual(job["trashed_clip_count"], 1)
+        trash_id = response.get_json()["results"][0]["item"]["trash_id"]
+        self.assertEqual(self.client.post("/api/trash/permanent-delete", json={"trash_id": trash_id, "confirmed": True}).status_code, 200)
+        job_after_delete = self.client.get(f"/api/jobs/{self.job_id}").get_json()["job"]
+        self.assertEqual([clip["filename"] for clip in job_after_delete["clips"]], ["highlight_02.mp4"])
+
 
 if __name__ == "__main__":
     unittest.main()
