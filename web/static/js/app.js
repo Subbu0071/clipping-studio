@@ -99,6 +99,10 @@
         ? "Smart Reframe unavailable — center crop used"
         : "Standard center crop";
       card.querySelector(".clip-info")?.prepend(status);
+      card.querySelectorAll(".boundary").forEach((input) => input.addEventListener("input", () => {
+        const video = card.querySelector("video");
+        if (video && input.dataset.field === "start") video.currentTime = Math.max(0, Number(input.value) - Number(clip.start || 0));
+      }));
       const rename = document.createElement("button"); rename.className = "caption-button"; rename.type = "button"; rename.textContent = "Rename clip"; rename.addEventListener("click", () => renameClip(clip)); card.querySelector(".clip-info")?.append(rename);
     });
     $$(".caption-toggle").forEach((button) => button.addEventListener("click", () => toggleCaptions(button)));
@@ -185,7 +189,7 @@
 
   function completeJob(job, navigate = true) {
     stopPolling(); rememberJob(job.id);
-    if (job.status === "complete") { renderEditor(job.clips); text("#job-status", "Completed"); diag("submit", "complete"); if (navigate) showView("editor"); }
+    if (job.status === "complete") { renderEditor(job.edited_clips?.length ? job.edited_clips : job.clips); text("#job-status", "Completed"); diag("submit", "complete"); if (navigate) showView("editor"); }
     else { text("#job-status", statusLabel(job)); diag("submit", job.status); diag("error", job.error || job.stage); }
     $("#generate-button").disabled = false;
     $("#processing-bar")?.classList.add("hidden");

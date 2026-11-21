@@ -114,6 +114,7 @@ class DashboardApiTests(unittest.TestCase):
         response = self.client.post(f"/api/jobs/{job_id}/export", json={"clips": [{"filename": "highlight_01.mp4", "start": 0.2, "end": 1.2}]})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()["clips"][0]["duration"], 1.0)
+        self.assertEqual(self.app.job_manager.snapshot(job_id)["edited_clips"][0]["duration"], 1.0)
         self.assertTrue(list(job_dir.glob("clips-edited-*/highlight_01.mp4")))
         invalid = self.client.post(f"/api/jobs/{job_id}/export", json={"clips": [{"filename": "highlight_01.mp4", "start": -1, "end": 1}]})
         self.assertEqual(invalid.status_code, 400)

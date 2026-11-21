@@ -718,7 +718,7 @@ def create_app(test_config=None):
                 clips.append({**entry, **metadata_summary(clip_path), "trash_item_id": app.trash_storage._item_id(job_id, entry["filename"]), "media_url": f"/media/{job_id}/{media_path}", "framing_mode": framing.get("mode", "center_crop"), "framing_fallback": bool(framing.get("fallback", False)), "framing_reason": framing.get("reason"), "face_detected": bool(framing.get("face_detected", False)), "tracking_applied": bool(framing.get("tracking_applied", False)), "center_fallback": bool(framing.get("center_fallback", False)), "face_samples": int(framing.get("face_samples", 0)), "face_detections": int(framing.get("face_detections", 0)), "face_track_count": int(framing.get("face_track_count", 0)), "subject_switches": int(framing.get("subject_switches", 0)), "active_speaker_evidence": framing.get("active_speaker_evidence"), "layout_mode": layout.get("mode", "solo_focus"), "layout_requested": layout.get("requested_mode", "solo_focus"), "layout_fallback": bool(layout.get("fallback", False)), "layout_reason": layout.get("reason")})
             records = list(snapshot.get("export_records") or [])
             records.append({"kind": "boundary-edit", "created_at": utc_now(), "directory": edited_dir.name, "filenames": [entry["filename"] for entry in edited_manifest]})
-            app.job_manager._update(job_id, export_records=records)
+            app.job_manager._update(job_id, edited_clips=clips, export_records=records)
             return jsonify({"clips": clips}), 200
         except (ClipError, OSError, ValueError, TypeError) as exc:
             return jsonify({"error": str(exc)}), 400
