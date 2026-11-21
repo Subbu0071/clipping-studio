@@ -191,17 +191,36 @@ class TrashStorage:
     def project_inventory(self):
         items = []
         for job in self.app.job_manager.all_jobs():
-            if job.get("project_trashed") or job.get("project_deleted") or job.get("status") in {"queued", "running"}:
+            if job.get("project_trashed") or job.get("project_deleted"):
                 continue
             job_id = job.get("id", "")
             if not isinstance(job_id, str) or len(job_id) != 32 or any(c not in "0123456789abcdef" for c in job_id):
                 continue
             path = (Path(self.app.config["JOB_DIR"]) / job_id).resolve()
-            if not path.is_dir() or path.is_symlink():
+            metadata = (Path(self.app.config["METADATA_DIR"]) / job_id / "job.json").resolve()
+            if metadata.is_symlink() or (not metadata.is_file() and not path.is_dir()):
                 continue
-            files = [p for p in path.rglob("*") if p.is_file() and not p.is_symlink()]
-            items.append({"id": hashlib.sha256(f"project:{job_id}".encode()).hexdigest()[:32], "type": "project", "job_id": job_id, "name": job.get("source", {}).get("filename") or f"Project {job_id[:8]}", "clip_count": len([c for c in job.get("clips", []) if not c.get("trashed")]), "size": sum(p.stat().st_size for p in files), "state": "active"})
+            files = [p for p in path.rglob("*") if p.is_file() and not p.is_symlink()] if path.is_dir() else []
+            status = job.get("status")
+            items.append({"id": hashlib.sha256(f"project:{job_id}".encode()).hexdigest()[:32], "type": "project", "job_id": job_id, "name": job.get("source", {}).get("filename") or f"Project {job_id[:8]}", "clip_count": len([c for c in job.get("clips", []) if not c.get("trashed")]), "size": sum(p.stat().st_size for p in files), "state": "active", "deletion_allowed": status not in {"queued", "running"}, "deletion_reason": "Project is processing; wait until it finishes" if status in {"queued", "running"} else "Move project and its generated assets to Trash"})
         return items
+
+    def project_deletion(self, job):
+        """Return the server-owned deletion capability for a public job."""
+        job_id = job.get("id", "") if isinstance(job, dict) else ""
+        valid_id = isinstance(job_id, str) and len(job_id) == 32 and all(c in "0123456789abcdef" for c in job_id)
+        if not valid_id:
+            return {"allowed": False, "reason": "Project identity could not be validated safely"}
+        if job.get("project_trashed") or job.get("project_deleted"):
+            return {"allowed": False, "reason": "Project is already in Trash"}
+        status = job.get("status")
+        if status in {"queued", "running"}:
+            return {"allowed": False, "reason": "Project is processing; wait until it finishes"}
+        metadata = Path(self.app.config["METADATA_DIR"]) / job_id / "job.json"
+        media = Path(self.app.config["JOB_DIR"]) / job_id
+        if not metadata.is_file() and not media.is_dir():
+            return {"allowed": False, "reason": "Project ownership could not be validated safely"}
+        return {"allowed": True, "reason": "Move project and its generated assets to Trash"}
 
     def move_project_to_trash(self, project_id):
         with self.lock:
@@ -213,12 +232,16 @@ class TrashStorage:
                 raise ClipError("Cannot trash an active project")
             if any(record.get("type") == "generated_reel" and record.get("job_id") == item["job_id"] for record in self._records()):
                 raise ClipError("Project contains a clip already in Trash; restore it before moving the project")
-            source = self._managed_dir(Path(self.app.config["JOB_DIR"]) / item["job_id"])
+            source = self._managed_dir(Path(self.app.config["JOB_DIR"]) / item["job_id"], allow_missing=True)
             trash_id = uuid.uuid4().hex
             destination = self.root / trash_id / "payload" / item["job_id"]
             record = {**item, "trash_id": trash_id, "state": "moving", "deleted_at": _now(), "path": str(source), "trash_path": str(destination)}
             self._write_json(self.root / trash_id / "record.json", record)
-            shutil.move(str(source), str(destination))
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if source.exists():
+                shutil.move(str(source), str(destination))
+            else:
+                destination.mkdir(parents=True, exist_ok=True)
             record["state"] = "trashed"
             self._write_json(self.root / trash_id / "record.json", record)
             self.app.job_manager._update(item["job_id"], project_trashed=True)

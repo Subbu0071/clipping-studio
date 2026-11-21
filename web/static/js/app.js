@@ -50,16 +50,19 @@
     $$('[data-open-job]').forEach((button) => button.addEventListener("click", () => openJob(button.dataset.openJob)));
     $$('[data-retry-job]').forEach((button) => button.addEventListener("click", () => retryJob(button.dataset.retryJob)));
     jobs.forEach((job) => {
-      const card = $(`[data-open-job="${job.id}"]`)?.closest(".library-card");
+      const card = $(`#library-projects [data-open-job="${job.id}"]`)?.closest(".library-card");
       (job.clips || []).filter((clip) => clip.trash_item_id).forEach((clip) => {
         const row = document.createElement("div"); row.className = "library-clip-row";
         const label = document.createElement("span"); label.textContent = `${clip.filename} · ${Number(clip.duration || 0).toFixed(1)} sec`;
         const button = document.createElement("button"); button.className = "text-button"; button.type = "button"; button.textContent = "Move to Trash"; button.addEventListener("click", () => moveToTrash(clip.trash_item_id));
         row.append(label, button); card?.insertBefore(row, card.querySelector("[data-open-job]"));
       });
-      if (card && job.project_id) {
-        const button = document.createElement("button"); button.className = "text-button danger-button"; button.type = "button"; button.textContent = "Delete Project"; button.disabled = ["queued", "running"].includes(job.status); button.title = button.disabled ? "Project is processing" : "Move project and its generated clips to Trash";
+      if (card) {
+        const capability = job.project_deletion || { allowed: false, reason: "Project ownership could not be validated safely" };
+        const button = document.createElement("button"); button.className = "text-button danger-button"; button.type = "button"; button.innerHTML = "<span aria-hidden=\"true\">🗑</span> Delete Project"; button.disabled = !capability.allowed || !job.project_id; button.title = capability.reason;
+        button.setAttribute("aria-label", button.disabled ? `Delete Project unavailable: ${capability.reason}` : "Delete Project");
         button.addEventListener("click", () => deleteProject(job)); card.append(button);
+        if (button.disabled) { const note = document.createElement("small"); note.className = "project-delete-note"; note.textContent = capability.reason; card.append(note); }
       }
     });
   }

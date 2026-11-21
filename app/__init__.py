@@ -407,7 +407,14 @@ def create_app(test_config=None):
 
     @app.get("/api/jobs")
     def jobs():
-        return jsonify({"jobs": [public_job(job) for job in app.job_manager.all_jobs() if not job.get("project_trashed") and not job.get("project_deleted")]})
+        visible = []
+        for job in app.job_manager.all_jobs():
+            if job.get("project_trashed") or job.get("project_deleted"):
+                continue
+            item = public_job(job)
+            item["project_deletion"] = app.trash_storage.project_deletion(job)
+            visible.append(item)
+        return jsonify({"jobs": visible})
 
     @app.get("/api/storage/summary")
     def storage_summary():

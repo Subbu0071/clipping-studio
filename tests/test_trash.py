@@ -96,6 +96,35 @@ class TrashStorageTests(unittest.TestCase):
         self.assertFalse((Path(self.temp.name) / "jobs" / project_id).exists())
         self.assertTrue(source.is_file())
 
+    def test_zero_clip_failed_project_is_deletable_and_restorable(self):
+        project_id = "c" * 32
+        job = {"id": project_id, "status": "failed", "source": {"filename": "failed-source.mp4"}, "clips": [], "error": "synthetic failure"}
+        self.app.job_manager.jobs[project_id] = job
+        self.app.job_manager.store.save(job)
+        public = self.client.get("/api/jobs").get_json()["jobs"]
+        item = next(entry for entry in public if entry["id"] == project_id)
+        self.assertTrue(item["project_deletion"]["allowed"])
+        project_key = hashlib.sha256(f"project:{project_id}".encode()).hexdigest()[:32]
+        moved = self.client.post("/api/trash/projects/move", json={"project_id": project_key})
+        self.assertEqual(moved.status_code, 200)
+        trash_id = moved.get_json()["item"]["trash_id"]
+        self.assertNotIn(project_id, [entry["id"] for entry in self.client.get("/api/jobs").get_json()["jobs"]])
+        self.assertEqual(self.client.post("/api/trash/projects/restore", json={"trash_id": trash_id}).status_code, 200)
+        self.assertIn(project_id, [entry["id"] for entry in self.client.get("/api/jobs").get_json()["jobs"]])
+        moved_again = self.client.post("/api/trash/projects/move", json={"project_id": project_key}).get_json()["item"]
+        self.assertEqual(self.client.post("/api/trash/projects/permanent-delete", json={"trash_id": moved_again["trash_id"], "confirmed": True}).status_code, 200)
+        self.assertTrue((Path(self.temp.name) / "projects" / project_id / "job.json").is_file())
+        self.assertNotIn(project_id, [entry["id"] for entry in self.client.get("/api/jobs").get_json()["jobs"]])
+
+    def test_active_project_deletion_is_disabled_with_reason(self):
+        project_id = "d" * 32
+        job = {"id": project_id, "status": "running", "source": {}, "clips": []}
+        self.app.job_manager.jobs[project_id] = job
+        self.app.job_manager.store.save(job)
+        item = next(entry for entry in self.client.get("/api/jobs").get_json()["jobs"] if entry["id"] == project_id)
+        self.assertFalse(item["project_deletion"]["allowed"])
+        self.assertIn("processing", item["project_deletion"]["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()
