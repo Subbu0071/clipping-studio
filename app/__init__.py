@@ -744,9 +744,6 @@ def create_app(test_config=None):
         job_dir = safe_child(app.config["JOB_DIR"], job_id)
         media_root = project_media_root(app, snapshot)
         transcript_path = safe_child(job_dir, "transcript.json")
-        if not transcript_path.is_file():
-            reason = (snapshot.get("detection") or {}).get("reason", "transcription was unavailable")
-            return jsonify({"error": f"Captions unavailable: Basic fallback used ({reason})"}), 409
         payload = request.get_json(silent=True) or {}
         filename = str(payload.get("filename", ""))
         if Path(filename).name != filename or Path(filename).suffix.lower() != ".mp4":
@@ -754,11 +751,14 @@ def create_app(test_config=None):
         entry = next((item for item in snapshot.get("clips", []) if item.get("filename") == filename), None)
         if entry is None:
             return jsonify({"error": "Unknown clip filename"}), 400
+        if not transcript_path.is_file() and payload.get("captions") is None:
+            reason = (snapshot.get("detection") or {}).get("reason", "transcription was unavailable")
+            return jsonify({"error": f"Captions unavailable: Basic fallback used ({reason}); provide manual caption segments"}), 409
         try:
             fmt = payload.get("format", "both")
             if fmt not in {"srt", "ass", "both"}: raise ClipError("Invalid caption format")
             style = validate_style(payload.get("style"))
-            transcript = json.loads(transcript_path.read_text(encoding="utf-8"))
+            transcript = json.loads(transcript_path.read_text(encoding="utf-8")) if transcript_path.is_file() else {"segments": []}
             requested = payload.get("captions")
             if requested is not None:
                 if not isinstance(requested, list):

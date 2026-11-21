@@ -143,10 +143,15 @@ class DashboardApiTests(unittest.TestCase):
         self.assertIn("style", saved)
 
         basic_id = "basic-caption-test"
+        (self.app.config["JOB_DIR"] / basic_id / "clips").mkdir(parents=True)
+        (self.app.config["JOB_DIR"] / basic_id / "clips" / entry["filename"]).write_bytes(self.managed.read_bytes())
         self.app.job_manager.jobs[basic_id] = {"id": basic_id, "status": "complete", "source": {}, "clips": [entry], "error": None, "detection": {"mode": "basic", "fallback": True, "reason": "no audio"}}
         response = self.client.post(f"/api/jobs/{basic_id}/captions", json={"filename": entry["filename"]})
         self.assertEqual(response.status_code, 409)
         self.assertIn("Basic fallback", response.get_json()["error"])
+        manual = self.client.post(f"/api/jobs/{basic_id}/captions", json={"filename": entry["filename"], "captions": [{"start": 0, "end": 0.5, "text": "Manual caption"}], "format": "both"})
+        self.assertEqual(manual.status_code, 200)
+        self.assertEqual(manual.get_json()["captions"][0]["text"], "Manual caption")
 
     def test_completed_job_recovers_after_app_restart(self):
         job_id = "d" * 32
