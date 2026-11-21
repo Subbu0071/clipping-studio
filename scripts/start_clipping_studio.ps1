@@ -24,12 +24,22 @@ function Test-CurrentProjectProcess($ProcessId) {
   return ($candidate.CommandLine -like "*$appPath*") -and ($candidate.CommandLine -like "*$python*")
 }
 
-function Test-RequiredRoutes([string]$BaseUrl) {
-  foreach ($path in @('/api/health', '/api/jobs', '/api/trash', '/api/storage/summary')) {
-    try { $response = Invoke-WebRequest "$BaseUrl$path" -UseBasicParsing -TimeoutSec 3; if ([int]$response.StatusCode -ne 200) { return $false } }
-    catch { return $false }
+function Get-ReadinessFailure([string]$BaseUrl, [int]$ExpectedPort) {
+  $health = $null
+  try { $health = Invoke-RestMethod "$BaseUrl/api/health" -TimeoutSec 3 }
+  catch { return "health request failed" }
+  if (-not $health.ok) { return "health.ok is not true" }
+  if ($health.version -ne $expectedVersion) { return "version mismatch: expected $expectedVersion, got $($health.version)" }
+  if ($health.instance_id -ne $expectedInstanceId) { return "instance_id mismatch: expected $expectedInstanceId, got $($health.instance_id)" }
+  if (-not ($health.PSObject.Properties.Name -contains 'port')) { return "health.port missing" }
+  if ("$($health.port)" -ne "$ExpectedPort") { return "port mismatch: expected $ExpectedPort, got $($health.port)" }
+  foreach ($path in @('/api/jobs', '/api/trash', '/api/storage/summary')) {
+    try {
+      $response = Invoke-WebRequest "$BaseUrl$path" -UseBasicParsing -TimeoutSec 3
+      if ([int]$response.StatusCode -ne 200) { return "$path returned HTTP $($response.StatusCode)" }
+    } catch { return "$path request failed" }
   }
-  return $true
+  return $null
 }
 
 $port = $PreferredPort
@@ -38,13 +48,13 @@ if ($existing) {
   $belongsToCurrentProject = Test-CurrentProjectProcess $existing.OwningProcess
   if ($belongsToCurrentProject) {
     $url = "http://127.0.0.1:$port"
-    try { $health = Invoke-RestMethod "$url/api/health" -TimeoutSec 3 } catch { $health = $null }
-    if ($health -and $health.version -eq $expectedVersion -and $health.instance_id -eq $expectedInstanceId -and "$($health.port)" -eq "$port" -and (Test-RequiredRoutes $url)) {
+    $reuseFailure = Get-ReadinessFailure $url $port
+    if (-not $reuseFailure) {
       Write-Host "Clipping Studio $expectedVersion is already running at $url (PID $($existing.OwningProcess))."
       Start-Process $url
       exit 0
     }
-    Write-Warning "Port $port has an outdated or identity-mismatched Clipping Studio instance; it will not be stopped."
+    Write-Warning "Port $port is not reusable: $reuseFailure. It will not be stopped."
   } else {
     Write-Warning "Port $port is occupied by a process that is not this Clipping Studio project; it will not be stopped."
   }
@@ -57,8 +67,11 @@ $errLog = Join-Path $projectRoot 'output\launcher-error.log'
 New-Item -ItemType Directory -Force -Path (Split-Path $log) | Out-Null
 $process = Start-Process -FilePath $python -ArgumentList $appPath -WorkingDirectory $projectRoot -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError $errLog -PassThru
 $url = "http://127.0.0.1:$port"
+$lastReadinessFailure = $null
 for ($i = 0; $i -lt 40; $i++) {
   Start-Sleep -Milliseconds 500
-  try { $health = Invoke-RestMethod "$url/api/health" -TimeoutSec 3; if ($health.ok -and $health.version -eq $expectedVersion -and $health.instance_id -eq $expectedInstanceId -and "$($health.port)" -eq "$port" -and (Test-RequiredRoutes $url)) { Write-Host "Clipping Studio $expectedVersion running at $url"; Start-Process $url; exit 0 } } catch { }
+  $readinessFailure = Get-ReadinessFailure $url $port
+  if (-not $readinessFailure) { Write-Host "Clipping Studio $expectedVersion running at $url"; Start-Process $url; exit 0 }
+  if ($readinessFailure -ne $lastReadinessFailure) { Write-Warning "Readiness check: $readinessFailure"; $lastReadinessFailure = $readinessFailure }
 }
 throw "Clipping Studio did not become ready. Check $log (PID $($process.Id))."
