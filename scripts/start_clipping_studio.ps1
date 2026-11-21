@@ -2,7 +2,7 @@ param([int]$PreferredPort = 5002)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $expectedVersion = 'phase8.2'
-$expectedHealthContract = 'phase8.2-trash-sync-2'
+$expectedHealthContract = 'phase8.2-project-trash-1'
 Set-Location -LiteralPath $projectRoot
 $appPath = Join-Path $projectRoot 'app.py'
 $venvPython = Join-Path $projectRoot '.venv\Scripts\python.exe'

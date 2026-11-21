@@ -71,6 +71,17 @@ class TrashStorage:
             raise ClipError("Links and reparse points cannot be trashed")
         return candidate
 
+    def _managed_dir(self, path, allow_missing=False):
+        candidate = Path(path).resolve(strict=False)
+        roots = [Path(self.app.config["JOB_DIR"]).resolve(), self.root]
+        if not any(candidate == root or root in candidate.parents for root in roots):
+            raise ClipError("Path is outside generated application storage")
+        if not allow_missing and not candidate.is_dir():
+            raise ClipError("Managed project directory is missing")
+        if candidate.is_symlink() or (candidate.exists() and getattr(candidate.stat(), "st_file_attributes", 0) & 0x400):
+            raise ClipError("Links and reparse points cannot be trashed")
+        return candidate
+
     def _item_id(self, job_id, filename):
         return hashlib.sha256(f"clip:{job_id}:{filename}".encode()).hexdigest()[:32]
 
@@ -175,6 +186,75 @@ class TrashStorage:
                 source.unlink()
             record["state"] = "deleted"; record["deleted_permanently_at"] = _now()
             self._write_json(self.root / trash_id / "record.json", record)
+            return {"trash_id": trash_id, "state": "deleted", "reclaimed_bytes": int(record.get("size", 0))}
+
+    def project_inventory(self):
+        items = []
+        for job in self.app.job_manager.all_jobs():
+            if job.get("project_trashed") or job.get("project_deleted") or job.get("status") in {"queued", "running"}:
+                continue
+            job_id = job.get("id", "")
+            if not isinstance(job_id, str) or len(job_id) != 32 or any(c not in "0123456789abcdef" for c in job_id):
+                continue
+            path = (Path(self.app.config["JOB_DIR"]) / job_id).resolve()
+            if not path.is_dir() or path.is_symlink():
+                continue
+            files = [p for p in path.rglob("*") if p.is_file() and not p.is_symlink()]
+            items.append({"id": hashlib.sha256(f"project:{job_id}".encode()).hexdigest()[:32], "type": "project", "job_id": job_id, "name": job.get("source", {}).get("filename") or f"Project {job_id[:8]}", "clip_count": len([c for c in job.get("clips", []) if not c.get("trashed")]), "size": sum(p.stat().st_size for p in files), "state": "active"})
+        return items
+
+    def move_project_to_trash(self, project_id):
+        with self.lock:
+            item = next((x for x in self.project_inventory() if x["id"] == project_id), None)
+            if not item:
+                raise ClipError("Project was not found or is already in Trash")
+            job = self.app.job_manager.snapshot(item["job_id"])
+            if not job or job.get("status") in {"queued", "running"}:
+                raise ClipError("Cannot trash an active project")
+            if any(record.get("type") == "generated_reel" and record.get("job_id") == item["job_id"] for record in self._records()):
+                raise ClipError("Project contains a clip already in Trash; restore it before moving the project")
+            source = self._managed_dir(Path(self.app.config["JOB_DIR"]) / item["job_id"])
+            trash_id = uuid.uuid4().hex
+            destination = self.root / trash_id / "payload" / item["job_id"]
+            record = {**item, "trash_id": trash_id, "state": "moving", "deleted_at": _now(), "path": str(source), "trash_path": str(destination)}
+            self._write_json(self.root / trash_id / "record.json", record)
+            shutil.move(str(source), str(destination))
+            record["state"] = "trashed"
+            self._write_json(self.root / trash_id / "record.json", record)
+            self.app.job_manager._update(item["job_id"], project_trashed=True)
+            return self._public(record)
+
+    def restore_project_from_trash(self, trash_id):
+        with self.lock:
+            record = self._record(trash_id)
+            if record.get("type") != "project" or record.get("state") != "trashed":
+                raise ClipError("Trash item is not a restorable project")
+            source = self._managed_dir(record["trash_path"])
+            destination = self._managed_dir(record["path"], allow_missing=True)
+            if destination.exists():
+                raise ClipError("Restore conflict: project directory already exists")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(source), str(destination))
+            record["state"] = "restored"; record["restored_at"] = _now()
+            self._write_json(self.root / trash_id / "record.json", record)
+            self.app.job_manager._update(record["job_id"], project_trashed=False, project_deleted=False)
+            return self._public(record)
+
+    def permanently_delete_project(self, trash_id, confirmed=False):
+        if not confirmed:
+            raise ClipError("Permanent project deletion requires explicit confirmation")
+        with self.lock:
+            record = self._record(trash_id)
+            if record.get("type") != "project" or record.get("state") != "trashed":
+                raise ClipError("Trash item is not an available project")
+            source = self._managed_dir(record["trash_path"])
+            if source.is_dir():
+                if any(p.is_symlink() for p in source.rglob("*")):
+                    raise ClipError("Project contains an unsafe link")
+                shutil.rmtree(source)
+            record["state"] = "deleted"; record["deleted_permanently_at"] = _now()
+            self._write_json(self.root / trash_id / "record.json", record)
+            self.app.job_manager._update(record["job_id"], project_deleted=True)
             return {"trash_id": trash_id, "state": "deleted", "reclaimed_bytes": int(record.get("size", 0))}
 
     def empty_trash(self, confirmed=False):

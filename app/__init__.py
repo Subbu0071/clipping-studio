@@ -30,7 +30,7 @@ from core.layouts import analyze_layout, validate_layout_mode
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_VERSION = "phase8.2"
-HEALTH_CONTRACT = "phase8.2-trash-sync-2"
+HEALTH_CONTRACT = "phase8.2-project-trash-1"
 APP_INSTANCE_ID = hashlib.sha256(str(ROOT.resolve()).lower().encode("utf-8")).hexdigest()[:16]
 VIDEO_EXTENSIONS = {".avi", ".m4v", ".mkv", ".mov", ".mp4", ".webm"}
 
@@ -407,7 +407,7 @@ def create_app(test_config=None):
 
     @app.get("/api/jobs")
     def jobs():
-        return jsonify({"jobs": [public_job(job) for job in app.job_manager.all_jobs()]})
+        return jsonify({"jobs": [public_job(job) for job in app.job_manager.all_jobs() if not job.get("project_trashed") and not job.get("project_deleted")]})
 
     @app.get("/api/storage/summary")
     def storage_summary():
@@ -415,7 +415,7 @@ def create_app(test_config=None):
 
     @app.get("/api/trash")
     def trash_list():
-        return jsonify({"items": app.trash_storage.list_trash()})
+        return jsonify({"items": [item for item in app.trash_storage.list_trash() if item.get("type") != "project"]})
 
     @app.post("/api/trash/move")
     def trash_move():
@@ -428,6 +428,34 @@ def create_app(test_config=None):
             try: results.append({"item_id": item_id, "ok": True, "item": app.trash_storage.move_to_trash(item_id)})
             except (ClipError, OSError) as exc: results.append({"item_id": item_id, "ok": False, "error": str(exc)})
         return jsonify({"results": results}), (200 if all(item["ok"] for item in results) else 207)
+
+    @app.get("/api/trash/projects")
+    def trash_projects():
+        return jsonify({"items": [app.trash_storage._public(item) for item in app.trash_storage._records() if item.get("type") == "project"]})
+
+    @app.post("/api/trash/projects/move")
+    def trash_project_move():
+        try:
+            return jsonify({"item": app.trash_storage.move_project_to_trash((request.get_json(silent=True) or {}).get("project_id", ""))})
+        except (ClipError, OSError) as exc:
+            return jsonify({"error": str(exc)}), 409
+
+    @app.post("/api/trash/projects/restore")
+    def trash_project_restore():
+        try:
+            return jsonify({"item": app.trash_storage.restore_project_from_trash((request.get_json(silent=True) or {}).get("trash_id", ""))})
+        except (ClipError, OSError) as exc:
+            return jsonify({"error": str(exc)}), 409
+
+    @app.post("/api/trash/projects/permanent-delete")
+    def trash_project_delete():
+        payload = request.get_json(silent=True) or {}
+        if payload.get("confirmed") is not True:
+            return jsonify({"error": "Permanent project deletion requires confirmed=true"}), 400
+        try:
+            return jsonify(app.trash_storage.permanently_delete_project(payload.get("trash_id", ""), True))
+        except (ClipError, OSError) as exc:
+            return jsonify({"error": str(exc)}), 409
 
     @app.post("/api/trash/restore")
     def trash_restore():
@@ -613,6 +641,10 @@ def resolve_managed_video(app, identifier):
 
 def public_job(job):
     result = dict(job)
+    if result.get("id"):
+        result["project_id"] = hashlib.sha256(f"project:{result['id']}".encode()).hexdigest()[:32]
+    if result.get("project_trashed") or result.get("project_deleted"):
+        return {"id": result.get("id"), "status": "trashed", "project_trashed": bool(result.get("project_trashed")), "project_deleted": bool(result.get("project_deleted")), "clips": [], "source": {}}
     result.pop("input_path", None)
     source = dict(result.get("source") or {})
     source.pop("path", None)

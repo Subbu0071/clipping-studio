@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+import hashlib
 from pathlib import Path
 
 from app import create_app
@@ -71,6 +72,29 @@ class TrashStorageTests(unittest.TestCase):
     def test_legacy_active_clip_gets_clip_trash_identifier_in_public_job(self):
         job = self.client.get(f"/api/jobs/{self.job_id}").get_json()["job"]
         self.assertEqual(job["clips"][0]["trash_item_id"], self.app.trash_storage._item_id(self.job_id, "highlight_01.mp4"))
+
+    def test_project_trash_restore_and_permanent_delete_isolated(self):
+        source = Path(self.temp.name) / "input" / "source.mp4"
+        source.parent.mkdir(parents=True, exist_ok=True); source.write_bytes(b"protected source")
+        project_id = "b" * 32
+        project_dir = Path(self.temp.name) / "jobs" / project_id / "clips"
+        project_dir.mkdir(parents=True)
+        for name in ("highlight_01.mp4", "highlight_02.mp4"):
+            (project_dir / name).write_bytes(name.encode())
+        self.app.job_manager.jobs[project_id] = {"id": project_id, "status": "complete", "source": {"filename": "source.mp4"}, "clips": [{"filename": "highlight_01.mp4"}, {"filename": "highlight_02.mp4"}]}
+        moved = self.client.post("/api/trash/projects/move", json={"project_id": self.app.trash_storage.project_inventory()[1]["id"]})
+        self.assertEqual(moved.status_code, 200)
+        trash_id = moved.get_json()["item"]["trash_id"]
+        self.assertNotIn(project_id, [job["id"] for job in self.client.get("/api/jobs").get_json()["jobs"]])
+        self.assertTrue(source.is_file())
+        self.assertEqual(self.client.post("/api/trash/projects/restore", json={"trash_id": trash_id}).status_code, 200)
+        self.assertTrue((Path(self.temp.name) / "jobs" / project_id / "clips" / "highlight_01.mp4").is_file())
+        moved_again = self.client.post("/api/trash/projects/move", json={"project_id": hashlib.sha256(f"project:{project_id}".encode()).hexdigest()[:32]})
+        self.assertEqual(moved_again.status_code, 200)
+        trash_id = moved_again.get_json()["item"]["trash_id"]
+        self.assertEqual(self.client.post("/api/trash/projects/permanent-delete", json={"trash_id": trash_id, "confirmed": True}).status_code, 200)
+        self.assertFalse((Path(self.temp.name) / "jobs" / project_id).exists())
+        self.assertTrue(source.is_file())
 
 
 if __name__ == "__main__":
