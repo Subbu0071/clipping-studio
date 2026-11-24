@@ -837,7 +837,59 @@
   function patchLayoutRenderButton(){const b=$("#layout-render");if(!b||b.dataset.v1wired)return;b.dataset.v1wired="1";const video=$("#layout-preview"),canvas=$("#layout-canvas"),stage=$("#view-layout-studio .subtitle-preview-stage");const fitPreview=()=>{if(!canvas||!stage)return;const ratio=({"9:16":1080/1920,"16:9":1920/1080,"1:1":1,"4:5":1080/1350})[$("#layout-aspect")?.value]||9/16;const sw=stage.clientWidth,sh=stage.clientHeight;if(sw<=0||sh<=0){requestAnimationFrame(fitPreview);return;}const w=Math.max(1,Math.min(sw,sh*ratio)),h=Math.max(1,w/ratio);canvas.style.width=`${w}px`;canvas.style.height=`${h}px`;canvas.style.minWidth="1px";canvas.style.minHeight="1px";canvas.style.margin="auto";if(video){video.style.display="block";video.style.width="100%";video.style.height="100%";video.style.visibility="visible";}};const resize=typeof ResizeObserver!=="undefined"?new ResizeObserver(fitPreview):null;resize?.observe(stage);window.addEventListener("resize",fitPreview,{passive:true});video?.addEventListener("loadedmetadata",()=>{text("#layout-time",`00:00 / ${formatTime(video.duration)}`);$("#layout-seek").max=video.duration||1;$("#layout-preview-state")?.classList.add("hidden");fitPreview();});fitPreview();["layout-aspect","layout-framing","layout-scale","layout-x","layout-y","layout-background","layout-color"].forEach(id=>$("#"+id)?.addEventListener("input",()=>{if(state.layout){state.layout.dirty=true;$("#layout-save-status").textContent="Unsaved changes";}fitPreview();}));b.onclick=async()=>{if(!state.layout)return;b.disabled=true;$("#layout-status").textContent="Rendering layout…";try{const p=state.selectedProjectId,a=state.selectedAssetId,result=await api(`/api/studios/projects/${encodeURIComponent(p)}/assets/${encodeURIComponent(a)}/layout/render`,{method:"POST"});$("#layout-status").textContent=result.status==="completed"?"Layout video completed and registered.":"Layout render failed";loadStudioInventory();}catch(e){$("#layout-status").textContent=`Render failed: ${e.message}`;}finally{b.disabled=false;}};}
   function refreshLayoutMediaPanel(){const list=$("#layout-project-list");if(!list)return;if(state.mediaInventoryLoading&&!state.mediaInventoryLoaded){list.innerHTML='<div class="studio-empty">Loading available media…</div>';return;}if(state.mediaInventoryError&&!state.mediaInventory.length){list.innerHTML=`<div class="studio-empty">Media inventory unavailable. <button type="button" id="layout-retry-inventory" class="text-button">Retry</button></div>`;$("#layout-retry-inventory")?.addEventListener("click",loadStudioInventory);return;}const projects=state.mediaInventory.map(p=>({...p,assets:(p.assets||[])})).filter(p=>p.assets.length);list.innerHTML=projects.length?projects.map(p=>`<section class="subtitle-project"><h4>${escape(p.display_name)}<small>${p.assets.length} clip${p.assets.length===1?"":"s"}</small></h4>${p.assets.map(a=>`<button type="button" class="subtitle-asset${a.asset_id===state.selectedAssetId?" selected":""}" data-layout-project="${escape(p.project_id)}" data-layout-asset="${escape(a.asset_id)}"><span class="subtitle-thumb">${a.thumbnail_url?`<img src="${escape(a.thumbnail_url)}" alt="">`:"▣"}</span><span><strong>${escape(a.display_name)}</strong><small>${escape(a.asset_kind)} · ${formatTime(a.duration)}</small></span></button>`).join("")}</section>`).join(""):'<div class="studio-empty">No available media found.</div>';list.querySelectorAll("[data-layout-asset]").forEach(b=>b.onclick=()=>{const p=b.dataset.layoutProject,a=b.dataset.layoutAsset;state.selectedProjectId=p;state.selectedAssetId=a;localStorage.setItem("clipping-studio.selected-project",p);localStorage.setItem("clipping-studio.selected-asset",a);refreshLayoutMediaPanel();$("#layout-preview")?.pause();const detailRequest=++state.layoutRequest;Promise.all([api(`/api/studios/projects/${encodeURIComponent(p)}/assets/${encodeURIComponent(a)}`),api(`/api/studios/projects/${encodeURIComponent(p)}/assets/${encodeURIComponent(a)}/layout`)]).then(([detail,saved])=>{if(detailRequest!==state.layoutRequest)return;state.layout={revision:saved.revision,asset:detail.asset,settings:saved.layout,dirty:false};const video=$("#layout-preview");video.src=detail.asset.media_url;video.load();$("#layout-selected-name").textContent=detail.asset.display_name;$("#layout-status").textContent="Layout loaded";$("#layout-save").disabled=false;$("#layout-render").disabled=false;}).catch(e=>{if(detailRequest===state.layoutRequest)$("#layout-status").textContent=`Unable to load media: ${e.message}`;});});}
   function wireLayoutSourceFallback(){const list=$("#layout-project-list"),video=$("#layout-preview");if(!list||list.dataset.sourceWired)return;list.dataset.sourceWired="1";list.addEventListener("click",async event=>{const button=event.target.closest("[data-layout-asset]");if(!button)return;const project=button.dataset.layoutProject,asset=button.dataset.layoutAsset;try{const detail=await api(`/api/studios/projects/${encodeURIComponent(project)}/assets/${encodeURIComponent(asset)}`);if(state.selectedProjectId===project&&state.selectedAssetId===asset&&video){video.pause();video.src=detail.asset.media_url;video.load();$("#layout-selected-name").textContent=detail.asset.display_name;$("#layout-status").textContent="Loading media metadata…";}}catch(error){$("#layout-status").textContent=`Media load failed: ${error.message}`;}});}
-  const renderSubtitleInventoryBase=renderSubtitleInventory; renderSubtitleInventory=function(){renderSubtitleInventoryBase();refreshTrimMediaPanel();refreshLayoutMediaPanel();wireLayoutSourceFallback();};
-  renderStudioShell = function(name) { if (name === "trim-studio") { const shell=document.querySelector("#view-trim-studio .studio-shell"); if(shell){renderTrimStudioShellV2(shell);} return; } if(name === "layout-studio"){const shell=document.querySelector("#view-layout-studio .studio-shell");if(shell){renderLayoutStudioShell(shell);patchLayoutRenderButton();refreshLayoutMediaPanel();wireLayoutSourceFallback();}return;} renderStudioShellBase(name); if(name === "subtitle-studio") wireSubtitleV1Controls(); };
+  async function loadLayoutAssetAuthoritative(project, asset) {
+    const video = $("#layout-preview");
+    if (!video) return;
+    state.selectedProjectId = project;
+    state.selectedAssetId = asset;
+    localStorage.setItem("clipping-studio.selected-project", project);
+    localStorage.setItem("clipping-studio.selected-asset", asset);
+    state.layoutRequest = (state.layoutRequest || 0) + 1;
+    const request = state.layoutRequest;
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+    $("#layout-save").disabled = true;
+    $("#layout-render").disabled = true;
+    $("#layout-selected-name").textContent = "Loading clip…";
+    $("#layout-status").textContent = "Loading clip…";
+    refreshLayoutMediaPanel();
+    try {
+      const [detail, saved] = await Promise.all([
+        api(`/api/studios/projects/${encodeURIComponent(project)}/assets/${encodeURIComponent(asset)}`),
+        api(`/api/studios/projects/${encodeURIComponent(project)}/assets/${encodeURIComponent(asset)}/layout`)
+      ]);
+      if (request !== state.layoutRequest || project !== state.selectedProjectId || asset !== state.selectedAssetId) return;
+      if (!detail.asset || !detail.asset.media_url) throw new Error("Selected asset has no playable media URL");
+      state.layout = {revision: saved.revision, asset: detail.asset, settings: saved.layout, dirty: false};
+      const source = new URL(detail.asset.media_url, window.location.href).href;
+      video.src = source;
+      video.load();
+      $("#layout-selected-name").textContent = detail.asset.display_name;
+      $("#layout-status").textContent = "Loading media metadata…";
+      ["layout-save", "layout-render"].forEach(id => { const button = $("#" + id); if (button) button.disabled = false; });
+      window.dispatchEvent(new Event("layout-asset-ready"));
+      refreshLayoutMediaPanel();
+    } catch (error) {
+      if (request !== state.layoutRequest) return;
+      state.layout = null;
+      $("#layout-selected-name").textContent = "Unable to load clip";
+      $("#layout-status").textContent = `Media load failed: ${error.message}`;
+    }
+  }
+  function installAuthoritativeLayoutSelection() {
+    const list = $("#layout-project-list");
+    if (!list || list.dataset.authoritativeSelection) return;
+    list.dataset.authoritativeSelection = "1";
+    list.addEventListener("click", event => {
+      const button = event.target.closest("[data-layout-asset]");
+      if (!button || !list.contains(button)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      loadLayoutAssetAuthoritative(button.dataset.layoutProject, button.dataset.layoutAsset);
+    }, true);
+  }
+  const renderSubtitleInventoryBase=renderSubtitleInventory; renderSubtitleInventory=function(){renderSubtitleInventoryBase();refreshTrimMediaPanel();refreshLayoutMediaPanel();wireLayoutSourceFallback();installAuthoritativeLayoutSelection();};
+  renderStudioShell = function(name) { if (name === "trim-studio") { const shell=document.querySelector("#view-trim-studio .studio-shell"); if(shell){renderTrimStudioShellV2(shell);} return; } if(name === "layout-studio"){const shell=document.querySelector("#view-layout-studio .studio-shell");if(shell){renderLayoutStudioShell(shell);patchLayoutRenderButton();refreshLayoutMediaPanel();wireLayoutSourceFallback();installAuthoritativeLayoutSelection();}return;} renderStudioShellBase(name); if(name === "subtitle-studio") wireSubtitleV1Controls(); };
   init();
 })();
