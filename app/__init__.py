@@ -50,6 +50,15 @@ def frontend_build_fingerprint():
 
 FRONTEND_BUILD = frontend_build_fingerprint()
 
+def backend_build_fingerprint():
+    digest = hashlib.sha256()
+    for relative in ("app/__init__.py",):
+        path = Path(__file__).resolve().parents[1] / relative
+        digest.update(relative.encode("utf-8")); digest.update(path.read_bytes() if path.is_file() else b"missing")
+    return digest.hexdigest()[:16]
+
+BACKEND_BUILD = backend_build_fingerprint()
+
 
 def utc_now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -423,7 +432,7 @@ def create_app(test_config=None):
     def health():
         usage = shutil.disk_usage(app.config["INPUT_DIR"])
         port = request.environ.get("SERVER_PORT") or request.host.rsplit(":", 1)[-1]
-        return jsonify({"ok": True, "version": APP_VERSION, "frontend_build": FRONTEND_BUILD, "health_contract": HEALTH_CONTRACT, "instance_id": APP_INSTANCE_ID, "port": str(port), "free_bytes": usage.free, "upload_limit_bytes": app.config["MAX_CONTENT_LENGTH"]})
+        return jsonify({"ok": True, "version": APP_VERSION, "frontend_build": FRONTEND_BUILD, "backend_build": BACKEND_BUILD, "repository_id": APP_INSTANCE_ID, "health_contract": HEALTH_CONTRACT, "instance_id": APP_INSTANCE_ID, "port": str(port), "free_bytes": usage.free, "upload_limit_bytes": app.config["MAX_CONTENT_LENGTH"]})
 
     @app.get("/api/settings")
     def settings():

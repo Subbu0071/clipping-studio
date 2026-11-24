@@ -7,6 +7,10 @@ Set-Location -LiteralPath $projectRoot
 $appPath = Join-Path $projectRoot 'app.py'
 $venvPython = Join-Path $projectRoot '.venv\Scripts\python.exe'
 $python = if (Test-Path -LiteralPath $venvPython) { $venvPython } else { (Get-Command python -ErrorAction Stop).Source }
+$buildOutput = & $python -c "from app import FRONTEND_BUILD, BACKEND_BUILD; print(FRONTEND_BUILD); print(BACKEND_BUILD)" 2>$null
+if ($LASTEXITCODE -ne 0 -or $buildOutput.Count -lt 2) { throw "Could not calculate the current application build identity. Verify the Python environment and dependencies." }
+$expectedFrontendBuild = "$($buildOutput[0])".Trim()
+$expectedBackendBuild = "$($buildOutput[1])".Trim()
 $sha256 = [System.Security.Cryptography.SHA256]::Create()
 try {
   $rootBytes = [System.Text.Encoding]::UTF8.GetBytes($projectRoot.ToLowerInvariant())
@@ -16,7 +20,10 @@ try {
 }
 
 function Test-PortFree([int]$Port) {
-  return -not (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
+  try {
+    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $Port)
+    $listener.Start(); $listener.Stop(); return $true
+  } catch { return $false }
 }
 
 function Test-BrowserRestrictedPort([int]$Port) {
@@ -51,6 +58,12 @@ function Get-ReadinessFailure([string]$BaseUrl, [int]$ExpectedPort) {
   if (-not $health.ok) { return "health.ok is not true" }
   if ($health.version -ne $expectedVersion) { return "version mismatch: expected $expectedVersion, got $($health.version)" }
   if ($health.health_contract -ne $expectedHealthContract) { return "health contract mismatch: expected $expectedHealthContract, got $($health.health_contract)" }
+  if (-not ($health.PSObject.Properties.Name -contains 'frontend_build')) { return "frontend_build missing; stale server rejected" }
+  if ($health.frontend_build -ne $expectedFrontendBuild) { return "frontend build mismatch: expected $expectedFrontendBuild, got $($health.frontend_build)" }
+  if (-not ($health.PSObject.Properties.Name -contains 'backend_build')) { return "backend_build missing; stale server rejected" }
+  if ($health.backend_build -ne $expectedBackendBuild) { return "backend build mismatch: expected $expectedBackendBuild, got $($health.backend_build)" }
+  if (-not ($health.PSObject.Properties.Name -contains 'repository_id')) { return "repository_id missing; stale server rejected" }
+  if ($health.repository_id -ne $expectedInstanceId) { return "repository_id mismatch: expected $expectedInstanceId, got $($health.repository_id)" }
   if ($health.instance_id -ne $expectedInstanceId) { return "instance_id mismatch: expected $expectedInstanceId, got $($health.instance_id)" }
   if (-not ($health.PSObject.Properties.Name -contains 'port')) { return "health.port missing" }
   if ("$($health.port)" -ne "$ExpectedPort") { return "port mismatch: expected $ExpectedPort, got $($health.port)" }
@@ -60,6 +73,12 @@ function Get-ReadinessFailure([string]$BaseUrl, [int]$ExpectedPort) {
       if ([int]$response.StatusCode -ne 200) { return "$path returned HTTP $($response.StatusCode)" }
     } catch { return "$path request failed" }
   }
+  try {
+    $html = (Invoke-WebRequest "$BaseUrl/" -UseBasicParsing -TimeoutSec 3).Content
+    if ($html -notmatch $expectedFrontendBuild) { return "served HTML frontend build does not match $expectedFrontendBuild" }
+    if ($html -notmatch "app\.js" -or $html -notmatch $expectedFrontendBuild) { return "served JavaScript asset is not fingerprinted with the current build" }
+    if ($html -notmatch "subtitle-studio\.css" -or $html -notmatch $expectedFrontendBuild) { return "served Subtitle Studio CSS is not fingerprinted with the current build" }
+  } catch { return "served frontend verification failed" }
   return $null
 }
 
@@ -74,13 +93,17 @@ if ($stale -and (Test-CurrentProjectProcess $stale.OwningProcess)) {
 
 $port = $PreferredPort
 $existing = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($existing) {
+if ($existing -or -not (Test-PortFree $port)) {
+  if (-not $existing) {
+    Write-Warning "Port $port is occupied, but its owning process could not be inspected safely. It will not be stopped."
+    $port = Find-BrowserSafePort ($port + 1)
+  } else {
   $belongsToCurrentProject = Test-CurrentProjectProcess $existing.OwningProcess
   if ($belongsToCurrentProject) {
     $url = "http://127.0.0.1:$port"
     $reuseFailure = Get-ReadinessFailure $url $port
     if (-not $reuseFailure) {
-      Write-Host "Clipping Studio $expectedVersion is already running at $url (PID $($existing.OwningProcess))."
+      Write-Host "Reusing compatible Clipping Studio instance: frontend=$expectedFrontendBuild backend=$expectedBackendBuild port=$port PID=$($existing.OwningProcess)"
       try { Start-Process $url -ErrorAction Stop } catch { Write-Warning "Could not open the browser automatically: $($_.Exception.Message). Open $url manually." }
       exit 0
     }
@@ -89,6 +112,7 @@ if ($existing) {
     Write-Warning "Port $port is occupied by a process that is not this Clipping Studio project; it will not be stopped."
   }
   $port = Find-BrowserSafePort ($port + 1)
+  }
 }
 
 $env:CLIPPING_STUDIO_PORT = "$port"
@@ -101,7 +125,7 @@ $lastReadinessFailure = $null
 for ($i = 0; $i -lt 40; $i++) {
   Start-Sleep -Milliseconds 500
   $readinessFailure = Get-ReadinessFailure $url $port
-  if (-not $readinessFailure) { Write-Host "Clipping Studio $expectedVersion running at $url"; try { Start-Process $url -ErrorAction Stop } catch { Write-Warning "Could not open the browser automatically: $($_.Exception.Message). Open $url manually." }; exit 0 }
+  if (-not $readinessFailure) { Write-Host "Verified Clipping Studio: frontend=$expectedFrontendBuild backend=$expectedBackendBuild instance=$expectedInstanceId port=$port URL=$url"; try { Start-Process $url -ErrorAction Stop } catch { Write-Warning "Could not open the browser automatically: $($_.Exception.Message). Open $url manually." }; exit 0 }
   if ($readinessFailure -ne $lastReadinessFailure) { Write-Warning "Readiness check: $readinessFailure"; $lastReadinessFailure = $readinessFailure }
 }
 throw "Clipping Studio did not become ready. Check $log (PID $($process.Id))."
