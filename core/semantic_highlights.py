@@ -9,7 +9,6 @@ import json
 import math
 import os
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -99,33 +98,11 @@ def _run(command):
 
 
 def transcribe_video(input_path, work_dir, executable=None, model_path=None, language="auto"):
-    metadata = probe_media(input_path)
-    if not any(stream.get("codec_type") == "audio" for stream in metadata.get("streams", [])):
-        raise TranscriptionUnavailable("Video has no audio stream")
-    if language not in SUPPORTED_LANGUAGES:
-        raise TranscriptionUnavailable(f"Unsupported transcription language: {language}")
-    executable = executable or os.environ.get("WHISPER_CPP_BIN") or shutil.which("whisper-cli") or shutil.which("whisper-cpp")
-    model_path = model_path or os.environ.get("WHISPER_CPP_MODEL")
-    if not executable or not model_path or not Path(model_path).is_file():
-        raise TranscriptionUnavailable("whisper.cpp binary or model is not configured")
-    work_dir = Path(work_dir)
-    work_dir.mkdir(parents=True, exist_ok=True)
-    audio_path = work_dir / "audio.wav"
-    audio_result = _run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(input_path), "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(audio_path)])
-    if audio_result.returncode != 0:
-        raise TranscriptionUnavailable(f"FFmpeg audio preparation failed: {audio_result.stderr.strip()}")
-    output_base = work_dir / "transcript"
-    command = [str(executable), "-m", str(model_path), "-f", str(audio_path), "--output-json", "--output-file", str(output_base)]
-    if language != "auto":
-        command.extend(["-l", language])
-    result = _run(command)
-    if result.returncode != 0:
-        raise TranscriptionUnavailable(result.stderr.strip() or "whisper.cpp transcription failed")
-    candidates = [output_base.with_suffix(".json"), Path(str(output_base) + ".json")]
-    transcript_path = next((path for path in candidates if path.is_file()), None)
-    if transcript_path is None:
-        raise TranscriptionUnavailable("whisper.cpp did not produce JSON output")
-    return load_transcript(transcript_path, media_duration(metadata))
+    from core.transcription import TranscriptionUnavailable as ResolverError, transcribe
+    try:
+        return transcribe(input_path, work_dir, executable, model_path, language)
+    except ResolverError as exc:
+        raise TranscriptionUnavailable(str(exc)) from exc
 
 
 def _words(text):

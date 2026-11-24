@@ -28,6 +28,7 @@ from storage.trash_storage import TrashStorage
 from storage.editing_state import SCHEMA_VERSION as EDITING_STATE_SCHEMA, initialize as initialize_editing_state, update_clip as update_editing_clip
 from core.smart_reframe import analyze_reframe
 from core.project_naming import clip_filename, clip_title, project_name, slugify
+from core.transcription import readiness as transcription_readiness
 from core.layouts import analyze_layout, validate_layout_mode
 
 
@@ -411,8 +412,12 @@ def create_app(test_config=None):
 
     @app.get("/api/settings")
     def settings():
-        whisper = os.environ.get("WHISPER_CPP_BIN")
-        return jsonify({"version": APP_VERSION, "ffmpeg": bool(shutil.which("ffmpeg")), "ffprobe": bool(shutil.which("ffprobe")), "whisper_cpp": bool(whisper and Path(whisper).is_file()), "port": os.environ.get("CLIPPING_STUDIO_PORT", request.host.rsplit(":", 1)[-1])})
+        status = transcription_readiness()
+        return jsonify({"version": APP_VERSION, "ffmpeg": status["ffmpeg"], "ffprobe": status["ffprobe"], "whisper_cpp": status["runtime_validated"], "transcription": status, "port": os.environ.get("CLIPPING_STUDIO_PORT", request.host.rsplit(":", 1)[-1])})
+
+    @app.get("/api/transcription/readiness")
+    def transcription_status():
+        return jsonify(transcription_readiness())
 
     @app.get("/api/videos")
     def existing_videos():
