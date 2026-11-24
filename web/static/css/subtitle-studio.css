@@ -52,6 +52,13 @@
 .subtitle-timeline-scroll { height:auto; padding-bottom:4px; overflow-x:auto; overflow-y:hidden; scrollbar-color:#3a4054 #10141d; }
 .subtitle-timeline-canvas { height:108px; min-width:0; }
 .subtitle-overlay { position:absolute; z-index:2; pointer-events:none; transform:translateX(-50%); max-width:90%; }
+.subtitle-timeline-toolbar { flex-wrap:wrap; gap:6px; }
+.subtitle-timeline-toolbar button { padding:5px 7px; }
+.subtitle-timeline-toolbar label { margin-left:0; }
+.subtitle-timeline-tool:disabled { opacity:.45; cursor:not-allowed; }
+.subtitle-block { cursor:grab; }
+.subtitle-block:active { cursor:grabbing; }
+.subtitle-resize { z-index:2; background:#c8beff66; }
 @media(max-width:1100px) and (min-width:721px) {
   .subtitle-studio-grid { grid-template-columns:200px minmax(0,1fr) 280px; }
 }
