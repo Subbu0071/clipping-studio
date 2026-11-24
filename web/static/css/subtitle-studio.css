@@ -98,6 +98,12 @@
 #view-layout-studio .layout-inspector .trim-inspector-body { min-height:0; overflow-y:auto; scrollbar-color:#3a4054 #10141d; display:grid; gap:10px; align-content:start; }
 #view-layout-studio .layout-inspector .trim-inspector-footer { display:grid; gap:6px; border-top:1px solid var(--line); padding-top:8px; }
 #view-layout-studio .layout-timeline { min-height:110px; }
+#view-layout-studio .studio-shell { grid-template-rows:minmax(0,1fr); }
+#view-layout-studio .layout-v1-grid { grid-template-columns:minmax(210px,22%) minmax(0,48%) minmax(340px,30%); height:100%; }
+#view-layout-studio .layout-timeline { display:none; }
+#view-layout-studio .subtitle-preview-panel { min-height:0; display:flex; flex-direction:column; }
+#view-layout-studio .layout-output-canvas { width:100%; height:100%; max-height:none; }
+#view-layout-studio .layout-inspector { min-width:340px; max-width:420px; }
 .trim-range-block { position:absolute; top:0; height:28px; background:#725fd0; border:1px solid #b9adff; opacity:.9; }
 .trim-excluded { position:absolute; top:0; height:28px; background:rgba(0,0,0,.55); pointer-events:none; }
 .trim-handle { position:absolute; top:-3px; height:34px; width:8px; transform:translateX(-4px); background:#fff; border:2px solid var(--violet); border-radius:3px; cursor:ew-resize; z-index:2; }
