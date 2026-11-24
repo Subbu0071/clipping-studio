@@ -33,6 +33,7 @@ from core.layouts import analyze_layout, validate_layout_mode
 from storage.asset_resolver import AssetResolutionError, build_inventory, resolve_asset
 from storage.editing_state import validate_segments, project_segments_to_trim
 from core.transcription import TranscriptionUnavailable, transcribe as transcribe_asset
+from core.layout_settings import validate_layout_settings
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -549,6 +550,25 @@ def create_app(test_config=None):
                 updated = update_editing_clip(state, asset.clip_id, {"trim": trim}, clip.get("duration", 0)); app.job_manager._update(project_id, editing_state=updated); saved = updated["clip_states"][asset.clip_id]
             return jsonify({"status": "saved", "revision": saved["revision"], "trim": saved["trim"]})
         except (ClipError, ValueError, TypeError) as exc: return jsonify({"error": str(exc)}), 400
+
+    @app.get("/api/studios/projects/<project_id>/assets/<asset_id>/layout")
+    def get_layout_state(project_id, asset_id):
+        try:
+            asset=subtitle_asset(project_id, asset_id); _, clip, state=subtitle_state(project_id, asset); entry=state["clip_states"][asset.clip_id]
+            settings=validate_layout_settings(entry.get("layout") or {"aspect_ratio":"9:16","framing":"fit","background":"black"}, clip.get("width"), clip.get("height"))
+            return jsonify({"asset":asset.to_dict(),"revision":entry.get("revision",0),"layout":settings})
+        except (ClipError, ValueError, TypeError) as exc: return jsonify({"error":str(exc)}),400
+
+    @app.patch("/api/studios/projects/<project_id>/assets/<asset_id>/layout")
+    def save_layout_state(project_id, asset_id):
+        try:
+            asset=subtitle_asset(project_id, asset_id); payload=request.get_json(silent=True) or {}; expected=int(payload.get("revision",-1));
+            with app.subtitle_jobs_lock:
+                snapshot, clip, state=subtitle_state(project_id, asset); entry=state["clip_states"][asset.clip_id]
+                if expected != int(entry.get("revision",0)): return jsonify({"error":"Layout revision conflict","revision":entry.get("revision",0)}),409
+                settings=validate_layout_settings(payload.get("layout") or {}, clip.get("width"), clip.get("height")); updated=update_editing_clip(state,asset.clip_id,{"layout":settings},clip.get("duration",0)); app.job_manager._update(project_id,editing_state=updated); saved=updated["clip_states"][asset.clip_id]
+            return jsonify({"status":"saved","revision":saved["revision"],"layout":saved["layout"]})
+        except (ClipError, ValueError, TypeError) as exc: return jsonify({"error":str(exc)}),400
 
     def run_subtitle_transcription(job_id, project_id, asset_id, language, revision):
         try:
