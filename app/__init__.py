@@ -30,6 +30,7 @@ from core.smart_reframe import analyze_reframe
 from core.project_naming import clip_filename, clip_title, project_name, slugify
 from core.transcription import readiness as transcription_readiness
 from core.layouts import analyze_layout, validate_layout_mode
+from storage.asset_resolver import AssetResolutionError, build_inventory, resolve_asset
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -418,6 +419,33 @@ def create_app(test_config=None):
     @app.get("/api/transcription/readiness")
     def transcription_status():
         return jsonify(transcription_readiness())
+
+    def studio_assets():
+        records = [app.job_manager.snapshot(job_id) for job_id in app.job_manager.jobs]
+        trashed = {str(job.get("id")) for job in records if job and (job.get("project_trashed") or job.get("project_deleted") or app.trash_storage.project_is_trashed(job.get("id")))}
+        return build_inventory(records, job_root=app.config["JOB_DIR"], projects_root=app.config["PROJECTS_DIR"], trashed_project_ids=trashed)
+
+    @app.get("/api/studios/media")
+    def studio_media():
+        try:
+            assets = studio_assets()
+            projects = {}
+            for asset in assets:
+                project = projects.setdefault(asset.project_id, {"project_id": asset.project_id, "display_name": next((j.get("project_display_name") or (j.get("source") or {}).get("filename") or asset.project_id for j in app.job_manager.jobs.values() if str(j.get("id")) == asset.project_id), asset.project_id), "assets": []})
+                project["assets"].append(asset.to_dict())
+            return jsonify({"projects": list(projects.values()), "asset_count": len(assets)})
+        except AssetResolutionError as exc:
+            return jsonify({"error": str(exc)}), 409
+
+    @app.get("/api/studios/projects/<project_id>/assets/<asset_id>")
+    def studio_asset_detail(project_id, asset_id):
+        try:
+            asset = resolve_asset(studio_assets(), asset_id=asset_id, project_id=project_id)
+        except AssetResolutionError as exc:
+            return jsonify({"error": str(exc)}), 404
+        if asset.availability != "available": return jsonify({"error": asset.availability_reason or "Asset unavailable", "asset": asset.to_dict()}), 409
+        state = app.job_manager.snapshot(project_id) or {}
+        return jsonify({"asset": asset.to_dict(), "editing_state": {"project_id": project_id, "clip_id": asset.clip_id, "schema_version": EDITING_STATE_SCHEMA, "url": f"/api/projects/{project_id}/editing-state"}, "subtitle": {"caption_burn_in": asset.caption_burn_in, "caption_url": next((c.get("caption_url") for c in (state.get("clips") or []) + (state.get("edited_clips") or []) if c.get("clip_id") == asset.clip_id), None)}})
 
     @app.get("/api/videos")
     def existing_videos():
