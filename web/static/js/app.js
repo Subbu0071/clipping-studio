@@ -639,8 +639,6 @@
     const toolbar = $(".subtitle-timeline-toolbar");
     const tool = (id, label, handler) => { const button=document.createElement("button"); button.id=id; button.type="button"; button.className="subtitle-timeline-tool"; button.textContent=label; button.addEventListener("click",handler); toolbar?.insertBefore(button, $("#subtitle-fit")); return button; };
     tool("subtitle-undo","Undo",undoTimeline); tool("subtitle-redo","Redo",redoTimeline); tool("subtitle-add-timeline","Add",addSubtitleAtPlayhead); tool("subtitle-split","Split",splitSelectedSubtitle); tool("subtitle-merge","Merge",mergeSelectedSubtitles); tool("subtitle-delete-timeline","Delete",deleteSelectedSubtitle);
-    const snap=document.createElement("label"); snap.innerHTML='<input id="subtitle-snap" type="checkbox" checked> Snap'; toolbar?.append(snap);
-    const follow=document.createElement("label"); follow.innerHTML='<input id="subtitle-follow" type="checkbox"> Follow'; toolbar?.append(follow);
     tool("subtitle-zoom-out","−",()=>{state.subtitle.zoom=Math.max(1,(state.subtitle.zoom||1)-.25); $("#subtitle-zoom").value=state.subtitle.zoom; repairedRenderTimeline();});
     tool("subtitle-zoom-in","+",()=>{state.subtitle.zoom=Math.min(4,(state.subtitle.zoom||1)+.25); $("#subtitle-zoom").value=state.subtitle.zoom; repairedRenderTimeline();});
     const stage = video.parentElement, wrapper = document.createElement("div");
