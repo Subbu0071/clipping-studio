@@ -32,6 +32,7 @@
   }
 
   function showView(name) {
+    state.previewObserver?.disconnect();
     $$(".view").forEach((view) => view.classList.toggle("active", view.id === `view-${name}`));
     $$(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.section === name));
     text("#page-title", ({ dashboard:"Good to see you.", library:"Media library", generator:"Build your next set", editor:"Legacy Clip Editor", settings:"Local studio configuration", "subtitle-studio":"Subtitle Studio", "trim-studio":"Trim Studio", "layout-studio":"Layout Studio", "audio-studio":"Audio Studio", "visual-studio":"Visual Studio", "export-studio":"Export Studio" })[name] || "Clipping Studio");
@@ -49,7 +50,9 @@
     const implemented = name === "subtitle-studio";
     if (!implemented) { shell.innerHTML = `<div class="studio-panel"><aside class="studio-media-panel"><span class="eyebrow">STUDIO STATUS</span><h3>Not implemented yet</h3><p>This route is prepared for a future studio. No functional controls are exposed.</p></aside></div>`; return; }
     shell.innerHTML = '<div class="subtitle-studio-grid"><aside class="subtitle-media-panel"><div class="studio-panel-heading"><span class="eyebrow">MEDIA</span><h3>Available clips</h3></div><label class="studio-search"><span class="sr-only">Search media</span><input id="subtitle-media-search" class="text-input" type="search" placeholder="Search clips"></label><div id="subtitle-project-list" class="subtitle-project-list"></div></aside><section class="subtitle-preview-panel"><div class="subtitle-preview-stage"><video id="subtitle-preview" preload="metadata" playsinline></video><div id="subtitle-overlay" class="subtitle-overlay"></div><div id="subtitle-preview-state" class="subtitle-preview-state">Select a clip to preview.</div></div><div class="subtitle-preview-controls"><button id="subtitle-play" class="inspector-secondary" type="button">Play</button><button id="subtitle-replay" class="inspector-secondary" type="button">Replay</button><span id="subtitle-time">00:00 / 00:00</span><input id="subtitle-seek" type="range" min="0" max="1" step=".01" value="0" aria-label="Seek preview"></div></section><aside class="subtitle-workspace-panel"><span class="eyebrow violet">SUBTITLE WORKSPACE</span><h3 id="subtitle-selected-name">No clip selected</h3><div id="subtitle-readiness" class="subtitle-readiness">Checking subtitle readiness…</div><div id="subtitle-caption-status" class="subtitle-caption-status">Select an asset to inspect captions.</div><div class="subtitle-actions"><select id="subtitle-language" class="text-input" aria-label="Subtitle language"><option value="auto">Auto Detect</option><option value="en">English</option><option value="hi">Hindi</option><option value="es">Spanish</option><option value="fr">French</option></select><button id="subtitle-generate" class="primary-button compact" type="button">Generate automatic subtitles</button><button id="subtitle-add" class="inspector-secondary" type="button">Add manual subtitle</button><button id="subtitle-clear" class="inspector-secondary danger" type="button">Clear all</button></div><div id="subtitle-segments" class="subtitle-segments"></div><div id="subtitle-save-status" class="subtitle-save-status">No unsaved changes</div><button id="subtitle-save" class="primary-button compact" type="button">Save changes</button></aside></div>';
+    state.previewObserver?.disconnect();
     renderSubtitleInventory(); wireSubtitlePreview(); loadSubtitleReadiness(); enhanceSubtitleStudio();
+    configureSubtitleWorkspace();
   }
 
   function renderSubtitleInventory() { const list=$("#subtitle-project-list"); if(!list)return; const query=( $("#subtitle-media-search")?.value || "").toLowerCase(); const projects=state.mediaInventory.map((p)=>({...p,assets:p.assets.filter((a)=>!query||`${a.display_name} ${a.filename}`.toLowerCase().includes(query))})).filter((p)=>p.assets.length); list.innerHTML=projects.length?projects.map((p)=>`<section class="subtitle-project"><h4>${escape(p.display_name)}<small>${p.assets.length} clip${p.assets.length===1?"":"s"}</small></h4>${p.assets.map((a)=>`<button type="button" class="subtitle-asset${a.asset_id===state.selectedAssetId?" selected":""}" data-subtitle-asset="${escape(a.asset_id)}" data-subtitle-project="${escape(p.project_id)}"><span class="subtitle-thumb">${a.thumbnail_url?`<img src="${escape(a.thumbnail_url)}" alt="">`:"▣"}</span><span><strong>${escape(a.display_name)}</strong><small>${escape(a.asset_kind)} · ${formatTime(a.duration)}</small></span></button>`).join("")}</section>`).join(""): '<div class="studio-empty">No available media found.</div>'; $$('[data-subtitle-asset]').forEach((b)=>b.addEventListener("click",()=>selectSubtitleAsset(b.dataset.subtitleProject,b.dataset.subtitleAsset))); $("#subtitle-media-search")?.addEventListener("input",renderSubtitleInventory); }
@@ -531,7 +534,7 @@
     const duration = Number(video?.duration || state.subtitle?.asset?.duration || 0);
     if (!canvas || !track || !ruler || !state.subtitle || !Number.isFinite(duration) || duration <= 0) return;
     const zoom = Math.max(1, Number(state.subtitle.zoom) || 1);
-    const width = Math.max(720, Math.round(Math.max(720, $(".subtitle-timeline-scroll")?.clientWidth || 720) * zoom));
+    const width = Math.max(1, Math.floor(($(".subtitle-timeline-scroll")?.clientWidth || 1) * zoom));
     canvas.style.width = `${width}px`;
     const step = duration > 120 ? 30 : duration > 30 ? 10 : 5;
     ruler.innerHTML = "";
@@ -548,7 +551,7 @@
       block.type = "button";
       block.className = "subtitle-block";
       block.dataset.timelineSegment = segment.id;
-      block.innerHTML = `<i class="subtitle-resize left" data-edge="start"></i><span>${escape(segment.text || "Untitled segment")}</span><i class="subtitle-resize right" data-edge="end"></i>`;
+      block.textContent = segment.text || "Untitled segment";
       block.addEventListener("click", (event) => {
         if (event.target.closest(".subtitle-resize")) return;
         state.subtitle.selectedId = segment.id;
@@ -569,14 +572,85 @@
     text("#subtitle-timeline-time", `${formatTime(video.currentTime)} / ${formatTime(duration)}`);
   }
 
+  function fitSubtitleRectangle(width, height, intrinsicWidth, intrinsicHeight) {
+    if (![width, height, intrinsicWidth, intrinsicHeight].every(value => Number.isFinite(value) && value > 0)) return null;
+    const scale = Math.min(width / intrinsicWidth, height / intrinsicHeight);
+    const fittedWidth = intrinsicWidth * scale, fittedHeight = intrinsicHeight * scale;
+    return {width:fittedWidth, height:fittedHeight, left:(width-fittedWidth)/2, top:(height-fittedHeight)/2};
+  }
+
+  function subtitleTimeAt(clientX, canvasLeft, canvasWidth, duration) {
+    if (![clientX, canvasLeft, canvasWidth, duration].every(Number.isFinite) || canvasWidth <= 0 || duration <= 0) return 0;
+    // getBoundingClientRect already includes the ancestor's scroll offset.
+    return Math.max(0, Math.min(duration, (clientX-canvasLeft)/canvasWidth*duration));
+  }
+
+  function configureSubtitleWorkspace() {
+    const panel = $(".subtitle-workspace-panel"), video = $("#subtitle-preview");
+    const body = document.createElement("div"), footer = document.createElement("footer");
+    body.className = "subtitle-inspector-body"; body.tabIndex = 0;
+    body.setAttribute("aria-label", "Subtitle inspector controls");
+    footer.className = "subtitle-inspector-footer";
+    footer.append($("#subtitle-save-status"), $("#subtitle-save"));
+    const tabs = panel.querySelector(".subtitle-inspector-tabs");
+    [...panel.children].filter(node => node !== tabs).forEach(node => body.append(node));
+    const captions = document.createElement("section");
+    captions.dataset.subtitlePanel = "captions";
+    [...body.children].filter(node => !node.dataset.subtitlePanel).forEach(node => captions.append(node));
+    body.prepend(captions); panel.append(body, footer);
+    const stage = video.parentElement, wrapper = document.createElement("div");
+    wrapper.className = "subtitle-fitted-media";
+    stage.append(wrapper); wrapper.append(video, $("#subtitle-overlay"));
+    const fit = document.createElement("button"), aspect = document.createElement("span");
+    fit.type = "button"; fit.className = "inspector-secondary"; fit.textContent = "Fit";
+    aspect.id = "subtitle-aspect";
+    $(".subtitle-preview-controls").append(fit, aspect);
+    const resize = () => {
+      const rect = fitSubtitleRectangle(stage.clientWidth, stage.clientHeight, video.videoWidth, video.videoHeight);
+      wrapper.hidden = !rect;
+      if (rect) {
+        Object.entries(rect).forEach(([key,value]) => wrapper.style[key] = `${value}px`);
+        aspect.textContent = `${video.videoWidth} × ${video.videoHeight} · ${(video.videoWidth/video.videoHeight).toFixed(3)}:1`;
+      } else aspect.textContent = "Waiting for media";
+      repairedRenderTimeline(); repairedUpdateOverlay();
+    };
+    fit.addEventListener("click", resize);
+    video.addEventListener("loadedmetadata", () => { $("#subtitle-seek").max = 1; resize(); });
+    video.addEventListener("emptied", resize);
+    ["timeupdate", "seeking", "seeked", "pause"].forEach(event => video.addEventListener(event, repairedUpdateOverlay));
+    if (typeof ResizeObserver !== "undefined") {
+      state.previewObserver = new ResizeObserver(resize);
+      state.previewObserver.observe(stage);
+    }
+    const scroll = $(".subtitle-timeline-scroll"), canvas = $(".subtitle-timeline-canvas");
+    scroll.tabIndex = 0; scroll.setAttribute("aria-label", "Timeline horizontal scrolling");
+    $("#subtitle-project-list").tabIndex = 0;
+    canvas.addEventListener("click", event => {
+      if (event.target.closest(".subtitle-block")) return;
+      const rect = canvas.getBoundingClientRect();
+      if (Number.isFinite(video.duration)) video.currentTime = subtitleTimeAt(event.clientX, rect.left, rect.width, video.duration);
+    });
+    scroll.addEventListener("wheel", event => {
+      if (event.shiftKey && scroll.scrollWidth > scroll.clientWidth) {
+        scroll.scrollLeft += event.deltaY || event.deltaX; event.preventDefault();
+      }
+    }, {passive:false});
+    resize();
+  }
+
   function repairedUpdateOverlay() {
     const video = $("#subtitle-preview");
     const overlay = $("#subtitle-overlay");
-    const stage = $(".subtitle-preview-stage");
+    const stage = $(".subtitle-fitted-media");
     const segments = state.subtitle?.captions?.segments || [];
     if (!video || !overlay || !stage) return;
     const active = segments.find((segment) => video.currentTime >= Number(segment.start) && video.currentTime < Number(segment.end) && String(segment.text || "").trim());
-    if (!active || !video.videoWidth || !video.videoHeight) {
+    const duration = Number.isFinite(video.duration) ? video.duration : 0;
+    const clock = `${formatTime(video.currentTime)} / ${formatTime(duration)}`;
+    text("#subtitle-time", clock); text("#subtitle-timeline-time", clock);
+    const playhead = $("#subtitle-playhead");
+    if (playhead) playhead.style.left = `${duration > 0 ? video.currentTime/duration*100 : 0}%`;
+    if (!active || !video.videoWidth || !video.videoHeight || state.subtitle?.asset?.caption_burn_in === "burned") {
       overlay.textContent = "";
       return;
     }
@@ -585,20 +659,24 @@
     const style = state.subtitle.captions.style || {};
     const align = Number(style.alignment || 2);
     const x = videoRect.left - stageRect.left + videoRect.width / 2;
-    const y = align === 7 ? videoRect.top - stageRect.top + videoRect.height * .12 : align === 5 ? videoRect.top - stageRect.top + videoRect.height / 2 : videoRect.bottom - stageRect.top - videoRect.height * .12;
+    const margin = Math.min(videoRect.height/3, Math.max(0, Number(style.margin_v ?? 70))*videoRect.height/1920);
+    const y = align >= 7 ? margin : align >= 4 ? videoRect.height/2 : videoRect.height-margin;
     overlay.textContent = active.text;
     overlay.style.left = `${x}px`;
     overlay.style.top = `${y}px`;
     overlay.style.bottom = "auto";
+    overlay.style.right = "auto";
+    overlay.style.width = "90%";
+    overlay.style.maxHeight = `${Math.max(0,videoRect.height-2*margin)}px`;
+    overlay.style.overflow = "hidden";
+    overlay.style.transform = `translate(-50%, ${align >= 7 ? '0' : align >= 4 ? '-50%' : '-100%'})`;
+    overlay.style.textAlign = ({0:'right',1:'left',2:'center'})[align%3];
     overlay.style.fontFamily = style.font_name || "Arial";
     overlay.style.fontSize = `${Math.max(12, Math.min(64, Number(style.font_size) || 42) * Math.max(.45, videoRect.width / 720))}px`;
     overlay.style.fontWeight = style.bold ? "700" : "400";
     overlay.style.fontStyle = style.italic ? "italic" : "normal";
     overlay.style.color = style.primary_color || "#ffffff";
     overlay.style.textShadow = `${Number(style.outline || 0)}px ${Number(style.outline || 0)}px ${Math.max(2, Number(style.shadow || 0) * 2)}px ${style.outline_color || "#000000"}`;
-    const duration = Number(video.duration || state.subtitle.asset.duration || 0);
-    const playhead = $("#subtitle-playhead");
-    if (playhead && duration > 0) playhead.style.left = `${Math.max(0, Math.min(duration, video.currentTime)) / duration * 100}%`;
   }
 
   function init() {

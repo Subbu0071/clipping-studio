@@ -48,9 +48,9 @@
 .subtitle-workspace-panel .subtitle-segments { flex:1 1 auto; }
 .subtitle-preview-stage { min-height:0; height:100%; }
 .subtitle-preview-stage video { width:100%; height:100%; max-width:100%; max-height:100%; object-fit:contain; }
-.subtitle-timeline { min-height:150px; height:150px; overflow:hidden; }
-.subtitle-timeline-scroll { height:108px; overflow-x:auto; overflow-y:hidden; scrollbar-color:#3a4054 #10141d; }
-.subtitle-timeline-canvas { height:104px; }
+.subtitle-timeline { min-height:0; height:auto; display:grid; grid-template-rows:auto auto; overflow:visible; }
+.subtitle-timeline-scroll { height:auto; padding-bottom:4px; overflow-x:auto; overflow-y:hidden; scrollbar-color:#3a4054 #10141d; }
+.subtitle-timeline-canvas { height:108px; min-width:0; }
 .subtitle-overlay { position:absolute; z-index:2; pointer-events:none; transform:translateX(-50%); max-width:90%; }
 @media(max-width:1100px) and (min-width:721px) {
   .subtitle-studio-grid { grid-template-columns:200px minmax(0,1fr) 280px; }
@@ -60,5 +60,30 @@
   .studio-view:has(.subtitle-studio-grid) .studio-shell { height:auto; overflow:visible; }
   .subtitle-studio-grid { height:auto; overflow:visible; }
   .subtitle-preview-stage { height:min(65vh,420px); min-height:260px; }
-  .subtitle-timeline { height:150px; }
+  .subtitle-timeline { height:auto; }
+}
+
+/* One scroll owner for all active inspector controls; footer and tabs stay fixed. */
+#view-subtitle-studio .subtitle-workspace-panel { display:grid; grid-template-rows:auto minmax(0,1fr) auto; padding:12px; }
+.subtitle-inspector-body { min-height:0; min-width:0; overflow-y:auto; overflow-x:hidden; scrollbar-gutter:stable; scrollbar-color:#62617d #10141d; color-scheme:dark; }
+#view-subtitle-studio .subtitle-segments { overflow:visible; margin-top:10px; }
+.subtitle-inspector-footer { border-top:1px solid var(--line); padding-top:8px; }
+.subtitle-inspector-footer .subtitle-save-status { margin:4px 0 8px; }
+.subtitle-inspector-footer button { width:100%; }
+#view-subtitle-studio .subtitle-preview-stage { flex:1 1 0; height:auto; min-height:0; display:block; }
+.subtitle-fitted-media { position:absolute; overflow:hidden; background:#05070b; }
+#subtitle-preview { display:block; position:absolute; inset:0; width:100%; height:100%; max-height:none; max-width:none; object-fit:contain; object-position:center; transform:none; }
+#view-subtitle-studio .subtitle-preview-controls { flex:0 0 auto; flex-wrap:wrap; }
+#subtitle-aspect { font-size:10px; color:var(--muted); }
+.main-content:has(#view-subtitle-studio.active) { align-self:flex-start; margin:0 auto; padding:0 20px 12px; min-width:0; max-width:none; }
+.main-content:has(#view-subtitle-studio.active) .topbar { height:72px; margin-bottom:12px; }
+.main-content:has(#view-subtitle-studio.active) .diagnostic-panel { margin-top:8px; }
+#view-subtitle-studio.active { height:calc(100dvh - 120px); }
+@media(max-width:1000px) {
+  #view-subtitle-studio.active { height:auto; }
+  #view-subtitle-studio .studio-shell { height:auto; overflow:visible; }
+  #view-subtitle-studio .subtitle-studio-grid { height:auto; grid-template-columns:1fr; overflow:visible; }
+  #view-subtitle-studio .subtitle-media-panel { height:240px; }
+  #view-subtitle-studio .subtitle-preview-panel { height:420px; }
+  #view-subtitle-studio .subtitle-workspace-panel { height:480px; }
 }
