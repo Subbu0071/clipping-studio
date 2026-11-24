@@ -35,6 +35,7 @@ from storage.editing_state import validate_segments, project_segments_to_trim
 from core.transcription import TranscriptionUnavailable, transcribe as transcribe_asset
 from core.layout_settings import validate_layout_settings
 from services.layout_render import render_layout
+from services.audio_render import render_audio, validate_audio_settings
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -585,6 +586,44 @@ def create_app(test_config=None):
             edited=list(snapshot.get("edited_clips") or []); edited.append(record); histories=list(snapshot.get("export_records") or []); histories.append({"kind":"layout-render","created_at":utc_now(),"source_asset_id":asset.asset_id,"filename":filename,"settings":checked}); app.job_manager._update(project_id,edited_clips=edited,export_records=histories)
             return jsonify({"status":"completed","asset":{"filename":filename,"media_url":record["media_url"],"duration":meta["duration"],"width":meta["width"],"height":meta["height"]},"layout":checked})
         except (ClipError, OSError, ValueError, TypeError) as exc: return jsonify({"error":str(exc)}),400
+
+    @app.get("/api/studios/projects/<project_id>/assets/<asset_id>/audio")
+    def get_audio_state(project_id, asset_id):
+        try:
+            asset = subtitle_asset(project_id, asset_id); _, clip, state = subtitle_state(project_id, asset)
+            entry = state["clip_states"][asset.clip_id]; settings = validate_audio_settings(entry.get("audio"), float(clip.get("duration") or 0))
+            return jsonify({"asset": asset.to_dict(), "revision": entry.get("revision", 0), "duration": float(clip.get("duration") or 0), "audio": settings})
+        except (ClipError, ValueError, TypeError) as exc: return jsonify({"error": str(exc)}), 400
+
+    @app.patch("/api/studios/projects/<project_id>/assets/<asset_id>/audio")
+    def save_audio_state(project_id, asset_id):
+        try:
+            asset = subtitle_asset(project_id, asset_id); payload = request.get_json(silent=True) or {}
+            with app.subtitle_jobs_lock:
+                snapshot, clip, state = subtitle_state(project_id, asset); entry = state["clip_states"][asset.clip_id]
+                if int(payload.get("revision", -1)) != int(entry.get("revision", 0)): return jsonify({"error": "Audio revision conflict", "revision": entry.get("revision", 0)}), 409
+                settings = validate_audio_settings(payload.get("audio"), float(clip.get("duration") or 0))
+                updated = update_editing_clip(state, asset.clip_id, {"audio": settings}, clip.get("duration", 0)); app.job_manager._update(project_id, editing_state=updated)
+                saved = updated["clip_states"][asset.clip_id]
+            return jsonify({"status": "saved", "revision": saved["revision"], "audio": saved["audio"]})
+        except (ClipError, ValueError, TypeError) as exc: return jsonify({"error": str(exc)}), 400
+
+    @app.post("/api/studios/projects/<project_id>/assets/<asset_id>/audio/render")
+    def render_audio_asset(project_id, asset_id):
+        try:
+            asset = subtitle_asset(project_id, asset_id); snapshot, clip, state = subtitle_state(project_id, asset); entry = state["clip_states"][asset.clip_id]
+            settings = validate_audio_settings(entry.get("audio"), float(clip.get("duration") or 0)); media_root = project_media_root(app, snapshot)
+            relative = asset.media_relative_path.split("/", 1)[1] if asset.media_relative_path.startswith(("project/", "job/")) else asset.media_relative_path
+            source = safe_child(media_root, relative)
+            if not source.is_file(): raise ClipError("Selected media is no longer available")
+            output_root = safe_child(media_root, "edited"); output_root.mkdir(parents=True, exist_ok=True); stem = Path(asset.filename).stem; version = 2
+            while (output_root / f"{stem}_audio_v{version:02d}.mp4").exists(): version += 1
+            filename = f"{stem}_audio_v{version:02d}.mp4"; rendered, checked = render_audio(source, output_root / filename, settings, float(clip.get("duration") or 0)); meta = metadata_summary(rendered)
+            media_path = f"project/edited/{filename}" if snapshot.get("project_output_dir") else f"edited/{filename}"
+            record = {**clip, **meta, "filename": filename, "title": f"{clip.get('title') or stem} · Audio", "source_filename": asset.filename, "source_asset_id": asset.asset_id, "media_url": f"/media/{project_id}/{media_path}", "clip_id": uuid.uuid4().hex, "asset_revision": "audio" + uuid.uuid4().hex[:10], "trash_item_id": app.trash_storage._item_id(project_id, filename)}
+            edited = list(snapshot.get("edited_clips") or []); edited.append(record); histories = list(snapshot.get("export_records") or []); histories.append({"kind": "audio-render", "created_at": utc_now(), "source_asset_id": asset.asset_id, "filename": filename, "settings": checked}); app.job_manager._update(project_id, edited_clips=edited, export_records=histories)
+            return jsonify({"status": "completed", "asset": {"filename": filename, "media_url": record["media_url"], "duration": meta["duration"], "width": meta["width"], "height": meta["height"]}, "audio": checked})
+        except (ClipError, OSError, ValueError, TypeError) as exc: return jsonify({"error": str(exc)}), 400
 
     def run_subtitle_transcription(job_id, project_id, asset_id, language, revision):
         try:
