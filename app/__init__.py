@@ -532,6 +532,10 @@ def create_app(test_config=None):
         try:
             asset = subtitle_asset(project_id, asset_id); _, clip, state = subtitle_state(project_id, asset); entry = state["clip_states"][asset.clip_id]
             duration = float(clip.get("duration") or 0); trim = entry.get("trim") or {"start": 0, "end": duration}
+            # Legacy editing-state.v1 entries sometimes stored generated-clip source offsets.
+            # Trim Studio is asset-relative; normalize only values that cannot fit this asset.
+            if float(trim.get("start", 0)) < 0 or float(trim.get("end", duration)) > duration + .001 or float(trim.get("end", 0)) <= float(trim.get("start", 0)):
+                trim = {"start": 0, "end": duration}
             return jsonify({"asset": asset.to_dict(), "revision": entry.get("revision", 0), "duration": duration, "trim": trim, "projected_captions": project_segments_to_trim(entry.get("captions", {}).get("segments", []), trim.get("start", 0), trim.get("end", duration))})
         except (ClipError, ValueError, TypeError) as exc: return jsonify({"error": str(exc)}), 400
 

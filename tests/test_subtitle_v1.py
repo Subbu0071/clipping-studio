@@ -1,7 +1,7 @@
 import unittest
 
 from services.subtitles import parse_caption_text
-from storage.editing_state import project_segments_to_trim, validate_segments
+from storage.editing_state import project_segments_to_trim, validate_segments, initialize
 
 
 class SubtitleV1Tests(unittest.TestCase):
@@ -25,6 +25,11 @@ class SubtitleV1Tests(unittest.TestCase):
         projected = project_segments_to_trim(source, 5, 10)
         self.assertEqual([(x["id"], x["start"], x["end"]) for x in projected], [("a", 0, 2), ("b", 4, 5)])
         self.assertEqual(source[0]["start"], 2)
+
+    def test_trim_initialization_is_asset_relative_for_offset_clip(self):
+        state = initialize({"id": "p1", "project_id": "p1"}, {"clip_id": "c1", "filename": "clip.mp4", "start": 30.84, "duration": 13.125})
+        self.assertEqual(state["clip_states"]["c1"]["trim"], {"start": 0, "end": 13.125})
+        self.assertEqual(state["clip_states"]["c1"]["original_source_relative"], {"start": 30.84, "end": 43.965})
 
 
 if __name__ == "__main__":

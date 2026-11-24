@@ -19,7 +19,7 @@ def source_identity(job, clip):
 def initialize(job, clip):
     identity = source_identity(job, clip); start = _number(clip.get("start", 0), "start", 0); duration = _number(clip.get("duration", 0), "duration", 0)
     state = copy.deepcopy(job.get("editing_state") or {}); state.setdefault("schema_version", SCHEMA_VERSION); state.setdefault("project_id", identity["project_id"]); state.setdefault("clip_states", {})
-    state["clip_states"].setdefault(identity["clip_id"], {**identity, "original_source_relative": {"start": start, "end": round(start + duration, 3)}, "trim": {"start": start, "end": round(start + duration, 3)}, "captions": {"segments": copy.deepcopy(clip.get("caption_segments") or []), "style": copy.deepcopy(clip.get("caption_style") or {})}, "layout": {}, "audio": {}, "visual": {}, "export_history": [], "revision": 0})
+    state["clip_states"].setdefault(identity["clip_id"], {**identity, "original_source_relative": {"start": start, "end": round(start + duration, 3)}, "trim_coordinate_space": "asset-relative", "trim": {"start": 0, "end": duration}, "captions": {"segments": copy.deepcopy(clip.get("caption_segments") or []), "style": copy.deepcopy(clip.get("caption_style") or {})}, "layout": {}, "audio": {}, "visual": {}, "export_history": [], "revision": 0})
     state.setdefault("updated_at", utc_now()); return state
 
 def update_clip(state, clip_id, changes, duration):
