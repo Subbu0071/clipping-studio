@@ -55,3 +55,14 @@ def validate_segments(segments, duration, coordinate_space="asset-relative"):
         if start < previous - .001: raise ValueError("Subtitle segments must be ordered and non-overlapping")
         normalized.append({"id": str(item.get("id") or uuid.uuid4().hex), "start": start, "end": end, "text": text, "coordinate_space": coordinate_space, "origin": str(item.get("origin") or "manual")}); previous=end
     return normalized
+
+def project_segments_to_trim(segments, trim_start, trim_end):
+    """Return a non-destructive trimmed-output projection of asset-relative captions."""
+    start = _number(trim_start, "trim_start", 0); end = _number(trim_end, "trim_end", 0)
+    if end <= start: raise ValueError("Trim boundaries must be ordered")
+    projected = []
+    for item in segments or []:
+        left = max(float(item["start"]), start); right = min(float(item["end"]), end)
+        if right <= left: continue
+        projected.append({**item, "start": round(left - start, 3), "end": round(right - start, 3), "coordinate_space": "trimmed-output-relative"})
+    return projected

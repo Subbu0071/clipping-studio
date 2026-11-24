@@ -14,7 +14,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from flask import Flask, jsonify, render_template, request, send_from_directory
+from flask import Flask, Response, jsonify, render_template, request, send_from_directory
 from werkzeug.exceptions import RequestEntityTooLarge
 from werkzeug.utils import secure_filename
 
@@ -22,7 +22,7 @@ from core.clip_video import ClipError, media_duration, probe_media
 from core.detect_highlights import detect_for_mode
 from services.import_video import import_local, download_url, validate_video
 from core.batch_clips import run_batch
-from services.subtitles import write_srt, write_ass, write_vtt, burn_subtitles, transcript_captions, validate_style
+from services.subtitles import write_srt, write_ass, write_vtt, burn_subtitles, transcript_captions, validate_style, parse_caption_text
 from storage.job_storage import JobStore, SCHEMA_VERSION
 from storage.trash_storage import TrashStorage
 from storage.editing_state import SCHEMA_VERSION as EDITING_STATE_SCHEMA, initialize as initialize_editing_state, update_clip as update_editing_clip
@@ -31,7 +31,7 @@ from core.project_naming import clip_filename, clip_title, project_name, slugify
 from core.transcription import readiness as transcription_readiness
 from core.layouts import analyze_layout, validate_layout_mode
 from storage.asset_resolver import AssetResolutionError, build_inventory, resolve_asset
-from storage.editing_state import validate_segments
+from storage.editing_state import validate_segments, project_segments_to_trim
 from core.transcription import TranscriptionUnavailable, transcribe as transcribe_asset
 
 
@@ -501,6 +501,50 @@ def create_app(test_config=None):
                 updated = update_editing_clip(state, asset.clip_id, changes, clip.get("duration", 0)); app.job_manager._update(project_id, editing_state=updated); entry = updated["clip_states"][asset.clip_id]
             return jsonify({"revision": entry["revision"], "captions": entry["captions"], "status": "saved"})
         except (ClipError, TypeError, ValueError) as exc: return jsonify({"error": str(exc)}), 400
+
+    @app.get("/api/studios/projects/<project_id>/assets/<asset_id>/subtitles/export")
+    def export_studio_subtitles(project_id, asset_id):
+        try:
+            asset=subtitle_asset(project_id, asset_id); _,clip,state=subtitle_state(project_id, asset); entry=state["clip_states"][asset.clip_id]; captions=entry.get("captions",{}); items=validate_segments(captions.get("segments",[]), clip.get("duration",0), captions.get("coordinate_space","asset-relative")); fmt=(request.args.get("format") or "srt").lower()
+            if fmt not in {"srt","vtt","ass"}: return jsonify({"error":"Format must be srt, vtt or ass"}),400
+            temp=Path(tempfile.gettempdir()) / f"clipping-export-{uuid.uuid4().hex}.{fmt}"; (write_srt if fmt=="srt" else write_vtt if fmt=="vtt" else write_ass)(items,temp, captions.get("style",{})) if fmt=="ass" else (write_srt if fmt=="srt" else write_vtt)(items,temp)
+            data=temp.read_bytes(); temp.unlink(missing_ok=True); mime={"srt":"application/x-subrip","vtt":"text/vtt","ass":"text/x-ass"}[fmt]
+            return Response(data,mimetype=mime,headers={"Content-Disposition":f'attachment; filename="{Path(asset.filename).stem}.{fmt}"'})
+        except (ClipError,ValueError,TypeError) as exc: return jsonify({"error":str(exc)}),400
+
+    @app.post("/api/studios/projects/<project_id>/assets/<asset_id>/subtitles/import")
+    def import_studio_subtitles(project_id, asset_id):
+        try:
+            asset = subtitle_asset(project_id, asset_id); _, clip, state = subtitle_state(project_id, asset)
+            upload = request.files.get("file")
+            if upload is None: raise ClipError("Choose an SRT or WebVTT file")
+            suffix = Path(upload.filename or "").suffix.lower()
+            fmt = (request.form.get("format") or ("vtt" if suffix == ".vtt" else "srt")).lower()
+            if fmt not in {"srt", "vtt"}: raise ClipError("Only SRT and WebVTT files are supported")
+            text_value = upload.stream.read(2_000_001).decode("utf-8-sig")
+            segments = parse_caption_text(text_value, clip.get("duration", 0), fmt)
+            current = state["clip_states"][asset.clip_id].get("captions", {}).get("segments", [])
+            return jsonify({"segments": segments, "count": len(segments), "requires_confirmation": bool(current), "revision": state["clip_states"][asset.clip_id].get("revision", 0)})
+        except (ClipError, UnicodeDecodeError, ValueError) as exc: return jsonify({"error": str(exc)}), 400
+
+    @app.get("/api/studios/projects/<project_id>/assets/<asset_id>/trim")
+    def get_trim_state(project_id, asset_id):
+        try:
+            asset = subtitle_asset(project_id, asset_id); _, clip, state = subtitle_state(project_id, asset); entry = state["clip_states"][asset.clip_id]
+            duration = float(clip.get("duration") or 0); trim = entry.get("trim") or {"start": 0, "end": duration}
+            return jsonify({"asset": asset.to_dict(), "revision": entry.get("revision", 0), "duration": duration, "trim": trim, "projected_captions": project_segments_to_trim(entry.get("captions", {}).get("segments", []), trim.get("start", 0), trim.get("end", duration))})
+        except (ClipError, ValueError, TypeError) as exc: return jsonify({"error": str(exc)}), 400
+
+    @app.patch("/api/studios/projects/<project_id>/assets/<asset_id>/trim")
+    def save_trim_state(project_id, asset_id):
+        try:
+            asset = subtitle_asset(project_id, asset_id); payload = request.get_json(silent=True) or {}; expected = int(payload.get("revision", -1)); trim = payload.get("trim") or {}
+            with app.subtitle_jobs_lock:
+                snapshot, clip, state = subtitle_state(project_id, asset); entry = state["clip_states"][asset.clip_id]
+                if expected != int(entry.get("revision", 0)): return jsonify({"error": "Trim revision conflict", "revision": entry.get("revision", 0)}), 409
+                updated = update_editing_clip(state, asset.clip_id, {"trim": trim}, clip.get("duration", 0)); app.job_manager._update(project_id, editing_state=updated); saved = updated["clip_states"][asset.clip_id]
+            return jsonify({"status": "saved", "revision": saved["revision"], "trim": saved["trim"]})
+        except (ClipError, ValueError, TypeError) as exc: return jsonify({"error": str(exc)}), 400
 
     def run_subtitle_transcription(job_id, project_id, asset_id, language, revision):
         try:

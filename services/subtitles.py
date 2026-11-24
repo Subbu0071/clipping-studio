@@ -3,6 +3,8 @@ import argparse
 import json
 import re
 import subprocess
+import math
+import uuid
 from pathlib import Path
 
 from core.clip_video import ClipError
@@ -67,6 +69,30 @@ def write_ass(captions, path, style=None):
     header = "[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n" + f"Style: Default,{style['font_name']},{style['font_size']},{_ass_color(style['primary_color'])},&H00FFFFFF&,{_ass_color(style['outline_color'])},&H80000000&,{-1 if style['bold'] else 0},{-1 if style['italic'] else 0},1,{style['outline']},{style['shadow']},{style['alignment']},40,40,{style['margin_v']},1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     body = "\n".join(f"Dialogue: 0,{_stamp(c['start'], False)},{_stamp(c['end'], False)},Default,,0,0,0,,{c['text'].replace(chr(10), r'\\N')}" for c in captions)
     Path(path).write_text(header + body + ("\n" if body else ""), encoding="utf-8-sig")
+
+def parse_caption_text(text, duration, fmt="srt"):
+    """Parse SRT/WebVTT into validated asset-relative caption segments."""
+    if not isinstance(text, str) or len(text.encode("utf-8")) > 2_000_000: raise ClipError("Subtitle file is empty or exceeds 2 MB")
+    body = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    if fmt == "vtt":
+        if not body.startswith("WEBVTT"): raise ClipError("Invalid WebVTT header")
+        body = body.split("\n", 1)[1] if "\n" in body else ""
+    blocks = re.split(r"\n\s*\n", body.strip()); result=[]; previous=0.0
+    for index, block in enumerate(blocks, 1):
+        lines=[line for line in block.split("\n") if line.strip()]
+        timing=next((line for line in lines if "-->" in line), None)
+        if not timing: continue
+        left,right=[part.strip().split()[0] for part in timing.split("-->",1)]
+        def stamp(value):
+            value=value.replace(",", "."); parts=value.split(":")
+            if len(parts)==2: parts=["0"]+parts
+            return float(parts[0])*3600+float(parts[1])*60+float(parts[2])
+        start,end=stamp(left),stamp(right); text_value="\n".join(lines[lines.index(timing)+1:]).strip()
+        if not text_value or not math.isfinite(start) or not math.isfinite(end) or start<0 or end<=start or end>float(duration)+.001: raise ClipError(f"Invalid subtitle interval at block {index}")
+        if start < previous-.001: raise ClipError("Subtitle segments must be ordered and non-overlapping")
+        result.append({"id":uuid.uuid4().hex,"start":round(start,3),"end":round(end,3),"text":text_value,"origin":"imported","coordinate_space":"asset-relative"}); previous=end
+    if not result and body.strip(): raise ClipError("No subtitle cues found")
+    return result
 
 
 def burn_subtitles(video, subtitle_file, output):
