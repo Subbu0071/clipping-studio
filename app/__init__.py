@@ -31,6 +31,8 @@ from core.project_naming import clip_filename, clip_title, project_name, slugify
 from core.transcription import readiness as transcription_readiness
 from core.layouts import analyze_layout, validate_layout_mode
 from storage.asset_resolver import AssetResolutionError, build_inventory, resolve_asset
+from storage.editing_state import validate_segments
+from core.transcription import TranscriptionUnavailable, transcribe as transcribe_asset
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -384,6 +386,8 @@ def create_app(test_config=None):
     app.config["STAGING_DIR"].mkdir(parents=True, exist_ok=True)
     app.job_manager = JobManager(app)
     app.trash_storage = TrashStorage(app)
+    app.subtitle_jobs = {}
+    app.subtitle_jobs_lock = threading.RLock()
 
     @app.errorhandler(RequestEntityTooLarge)
     def too_large(_error):
@@ -446,6 +450,80 @@ def create_app(test_config=None):
         if asset.availability != "available": return jsonify({"error": asset.availability_reason or "Asset unavailable", "asset": asset.to_dict()}), 409
         state = app.job_manager.snapshot(project_id) or {}
         return jsonify({"asset": asset.to_dict(), "editing_state": {"project_id": project_id, "clip_id": asset.clip_id, "schema_version": EDITING_STATE_SCHEMA, "url": f"/api/projects/{project_id}/editing-state"}, "subtitle": {"caption_burn_in": asset.caption_burn_in, "caption_url": next((c.get("caption_url") for c in (state.get("clips") or []) + (state.get("edited_clips") or []) if c.get("clip_id") == asset.clip_id), None)}})
+
+    def subtitle_asset(project_id, asset_id):
+        try: return resolve_asset(studio_assets(), asset_id=asset_id, project_id=project_id)
+        except AssetResolutionError as exc: raise ClipError(str(exc)) from exc
+
+    def subtitle_state(project_id, asset):
+        snapshot = app.job_manager.snapshot(project_id)
+        if snapshot is None: raise ClipError("Project not found")
+        clips = (snapshot.get("edited_clips") or []) + (snapshot.get("clips") or [])
+        clip = next((item for item in clips if str(item.get("clip_id") or "") == asset.clip_id or str(item.get("filename")) == asset.filename), None)
+        if clip is None: raise ClipError("Asset is not owned by this project")
+        return snapshot, clip, initialize_editing_state({**snapshot, "editing_state": snapshot.get("editing_state") or {}}, clip)
+
+    @app.get("/api/studios/projects/<project_id>/assets/<asset_id>/subtitles")
+    def get_subtitles(project_id, asset_id):
+        try:
+            asset = subtitle_asset(project_id, asset_id); snapshot, clip, state = subtitle_state(project_id, asset); entry = state["clip_states"][asset.clip_id]
+            return jsonify({"asset": asset.to_dict(), "revision": entry.get("revision", 0), "captions": entry.get("captions", {"segments": [], "coordinate_space": "asset-relative"})})
+        except ClipError as exc: return jsonify({"error": str(exc)}), 404
+
+    @app.patch("/api/studios/projects/<project_id>/assets/<asset_id>/subtitles")
+    def save_subtitles(project_id, asset_id):
+        try:
+            asset = subtitle_asset(project_id, asset_id); payload = request.get_json(silent=True) or {}; expected = int(payload.get("revision", -1)); changes = {"captions": {"segments": payload.get("segments", []), "coordinate_space": payload.get("coordinate_space", "asset-relative")}}
+            with app.subtitle_jobs_lock:
+                snapshot, clip, state = subtitle_state(project_id, asset); current = state["clip_states"][asset.clip_id].get("revision", 0)
+                if expected != current: return jsonify({"error": "Subtitle revision conflict", "revision": current}), 409
+                updated = update_editing_clip(state, asset.clip_id, changes, clip.get("duration", 0)); app.job_manager._update(project_id, editing_state=updated); entry = updated["clip_states"][asset.clip_id]
+            return jsonify({"revision": entry["revision"], "captions": entry["captions"], "status": "saved"})
+        except (ClipError, TypeError, ValueError) as exc: return jsonify({"error": str(exc)}), 400
+
+    def run_subtitle_transcription(job_id, project_id, asset_id, language, revision):
+        try:
+            asset = subtitle_asset(project_id, asset_id); media_root = project_media_root(app, {"id": asset.job_id}); relative = asset.media_relative_path.split("/", 1)[1] if asset.media_relative_path.startswith(("project/", "job/")) else asset.media_relative_path; media = safe_child(media_root, relative)
+            with tempfile.TemporaryDirectory(prefix="subtitle-transcription-") as work:
+                transcript = transcribe_asset(media, Path(work), language=language, timeout=180)
+            with app.subtitle_jobs_lock:
+                snapshot, clip, state = subtitle_state(project_id, asset); current = state["clip_states"][asset.clip_id].get("revision", 0)
+                app.subtitle_jobs[job_id].update({"status": "completed", "result": transcript, "stale": current != revision, "asset_id": asset_id})
+        except Exception as exc:
+            with app.subtitle_jobs_lock: app.subtitle_jobs[job_id].update({"status": "failed", "error": str(exc)})
+
+    @app.post("/api/studios/projects/<project_id>/assets/<asset_id>/transcription")
+    def start_subtitle_transcription(project_id, asset_id):
+        payload=request.get_json(silent=True) or {}; language=str(payload.get("language") or "auto")
+        try:
+            asset=subtitle_asset(project_id, asset_id); snapshot, clip, state=subtitle_state(project_id, asset); entry=state["clip_states"][asset.clip_id]; existing=entry.get("captions", {}).get("segments", [])
+            if existing and payload.get("confirm_replace") is not True: return jsonify({"error":"Existing subtitles require explicit replacement confirmation","requires_confirmation":True,"revision":entry.get("revision",0)}),409
+            key=f"{project_id}:{asset_id}";
+            with app.subtitle_jobs_lock:
+                active=next((item for item in app.subtitle_jobs.values() if item.get("key")==key and item.get("status") in {"queued","processing"}),None)
+                if active: return jsonify({"job": active}), 202
+                job_id=uuid.uuid4().hex; job={"id":job_id,"key":key,"project_id":project_id,"asset_id":asset_id,"revision":entry.get("revision",0),"status":"queued","language":language}; app.subtitle_jobs[job_id]=job
+                threading.Thread(target=lambda: (app.subtitle_jobs[job_id].update({"status":"processing"}), run_subtitle_transcription(job_id,project_id,asset_id,language,entry.get("revision",0))), daemon=True).start()
+            return jsonify({"job":job}),202
+        except ClipError as exc:return jsonify({"error":str(exc)}),404
+
+    @app.get("/api/studios/transcription/<job_id>")
+    def subtitle_transcription_status(job_id):
+        with app.subtitle_jobs_lock: job=app.subtitle_jobs.get(job_id)
+        return (jsonify(job) if job else (jsonify({"error":"Transcription job not found"}),404))
+
+    @app.post("/api/studios/transcription/<job_id>/apply")
+    def apply_subtitle_transcription(job_id):
+        with app.subtitle_jobs_lock: job=app.subtitle_jobs.get(job_id)
+        if not job:return jsonify({"error":"Transcription job not found"}),404
+        if job.get("status")!="completed":return jsonify({"error":"Transcription is not complete"}),409
+        if job.get("stale"):return jsonify({"error":"Subtitle state changed while transcription was running; review before applying"}),409
+        try:
+            asset=subtitle_asset(job["project_id"],job["asset_id"]); snapshot,clip,state=subtitle_state(job["project_id"],asset); entry=state["clip_states"][asset.clip_id]
+            with app.subtitle_jobs_lock:
+                if entry.get("revision")!=job.get("revision"):return jsonify({"error":"Subtitle revision conflict"}),409
+                segments=[{**item,"origin":"automatic","coordinate_space":"asset-relative"} for item in job["result"].get("segments",[])]; updated=update_editing_clip(state,asset.clip_id,{"captions":{"segments":segments,"coordinate_space":"asset-relative","provenance":{"engine":job["result"].get("engine"),"model":job["result"].get("model"),"language":job["result"].get("language")}}},clip.get("duration",0)); app.job_manager._update(job["project_id"],editing_state=updated); job["applied"]=True; return jsonify({"status":"applied","revision":updated["clip_states"][asset.clip_id]["revision"],"captions":updated["clip_states"][asset.clip_id]["captions"]})
+        except (ClipError, ValueError) as exc:return jsonify({"error":str(exc)}),400
 
     @app.get("/api/videos")
     def existing_videos():

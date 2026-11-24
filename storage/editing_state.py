@@ -1,5 +1,7 @@
 """Versioned, non-destructive editing state layered over existing job.v1 data."""
 import copy
+import math
+import uuid
 from datetime import datetime, timezone
 
 SCHEMA_VERSION = "editing-state.v1"
@@ -32,9 +34,24 @@ def update_clip(state, clip_id, changes, duration):
     for key in ("captions", "layout", "audio", "visual"):
         if key in changes:
             if not isinstance(changes[key], dict): raise ValueError(f"{key} must be an object")
-            entry[key] = {**entry.get(key, {}), **copy.deepcopy(changes[key])}
+            value = copy.deepcopy(changes[key])
+            if key == "captions" and "segments" in value:
+                value["segments"] = validate_segments(value["segments"], duration, value.get("coordinate_space", entry.get("captions", {}).get("coordinate_space", "asset-relative")))
+            entry[key] = {**entry.get(key, {}), **value}
     entry["revision"] = int(entry.get("revision", 0)) + 1; result["updated_at"] = utc_now(); return result
 
 def time_coordinates(source_start, original_start, trimmed_start, value):
     source = _number(source_start, "source_start", 0) + _number(value, "value", 0); original = source - _number(original_start, "original_start", 0); trimmed = original - _number(trimmed_start, "trimmed_start", 0)
     return {"source_relative": round(source, 3), "original_clip_relative": round(original, 3), "trimmed_output_relative": round(trimmed, 3)}
+
+def validate_segments(segments, duration, coordinate_space="asset-relative"):
+    if not isinstance(segments, list): raise ValueError("captions.segments must be an array")
+    normalized=[]; previous=0.0; limit=_number(duration, "duration", 0)
+    for item in segments:
+        if not isinstance(item, dict): raise ValueError("Each subtitle segment must be an object")
+        text=str(item.get("text", "")).strip(); start=_number(item.get("start"), "subtitle.start", 0); end=_number(item.get("end"), "subtitle.end", 0)
+        if not text: raise ValueError("Subtitle text cannot be empty")
+        if not math.isfinite(start) or not math.isfinite(end) or end <= start or end > limit + .001: raise ValueError("Subtitle timing is outside the media duration")
+        if start < previous - .001: raise ValueError("Subtitle segments must be ordered and non-overlapping")
+        normalized.append({"id": str(item.get("id") or uuid.uuid4().hex), "start": start, "end": end, "text": text, "coordinate_space": coordinate_space, "origin": str(item.get("origin") or "manual")}); previous=end
+    return normalized
