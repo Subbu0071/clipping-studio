@@ -31,7 +31,7 @@ from core.project_naming import clip_filename, clip_title, project_name, slugify
 from core.transcription import readiness as transcription_readiness
 from core.layouts import analyze_layout, validate_layout_mode
 from storage.asset_resolver import AssetResolutionError, build_inventory, resolve_asset
-from storage.editing_state import validate_segments, project_segments_to_trim
+from storage.editing_state import validate_segments, project_segments_to_trim, validate_audio_state
 from core.transcription import TranscriptionUnavailable, transcribe as transcribe_asset
 from core.layout_settings import validate_layout_settings
 from services.layout_render import render_layout
@@ -463,6 +463,33 @@ def create_app(test_config=None):
         except AssetResolutionError as exc:
             return jsonify({"error": str(exc)}), 409
 
+    @app.get("/api/studios/projects/<project_id>/audio-library")
+    def audio_library(project_id):
+        snapshot = app.job_manager.snapshot(project_id)
+        if snapshot is None: return jsonify({"error": "Project not found"}), 404
+        return jsonify({"audio": snapshot.get("audio_assets") or []})
+
+    @app.post("/api/studios/projects/<project_id>/audio-library/import")
+    def import_audio_asset(project_id):
+        snapshot = app.job_manager.snapshot(project_id)
+        if snapshot is None: return jsonify({"error": "Project not found"}), 404
+        upload = request.files.get("file")
+        if upload is None or not upload.filename: return jsonify({"error": "Choose an audio file"}), 400
+        allowed = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"}; suffix = Path(upload.filename).suffix.lower()
+        if suffix not in allowed: return jsonify({"error": "Unsupported audio format"}), 400
+        audio_root = safe_child(project_media_root(app, snapshot), "audio"); audio_root.mkdir(parents=True, exist_ok=True)
+        asset_id = uuid.uuid4().hex; filename = f"{asset_id}{suffix}"; target = audio_root / filename; upload.save(target)
+        try:
+            probe = probe_media(target); streams = probe.get("streams") or []; audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
+            if not audio: raise ClipError("File contains no audio stream")
+            duration = float((probe.get("format") or {}).get("duration") or 0)
+            if duration <= 0: raise ClipError("Audio duration is invalid")
+            record = {"audio_asset_id": asset_id, "filename": upload.filename, "stored_filename": filename, "display_name": Path(upload.filename).stem, "duration": round(duration, 3), "codec": audio.get("codec_name"), "sample_rate": int(audio.get("sample_rate") or 0), "channels": int(audio.get("channels") or 0), "size": target.stat().st_size, "category": "other", "rights": {"status": "unverified"}, "media_url": f"/media/{project_id}/project/audio/{filename}"}
+            assets = list(snapshot.get("audio_assets") or []); assets.append(record); app.job_manager._update(project_id, audio_assets=assets)
+            return jsonify({"status": "imported", "audio": record}), 201
+        except Exception as exc:
+            target.unlink(missing_ok=True); return jsonify({"error": str(exc)}), 400
+
     @app.get("/api/studios/projects/<project_id>/assets/<asset_id>")
     def studio_asset_detail(project_id, asset_id):
         try:
@@ -591,7 +618,7 @@ def create_app(test_config=None):
     def get_audio_state(project_id, asset_id):
         try:
             asset = subtitle_asset(project_id, asset_id); _, clip, state = subtitle_state(project_id, asset)
-            entry = state["clip_states"][asset.clip_id]; settings = validate_audio_settings(entry.get("audio"), float(clip.get("duration") or 0))
+            entry = state["clip_states"][asset.clip_id]; settings = validate_audio_state(entry.get("audio"), float(clip.get("duration") or 0))
             return jsonify({"asset": asset.to_dict(), "revision": entry.get("revision", 0), "duration": float(clip.get("duration") or 0), "audio": settings})
         except (ClipError, ValueError, TypeError) as exc: return jsonify({"error": str(exc)}), 400
 
@@ -602,7 +629,7 @@ def create_app(test_config=None):
             with app.subtitle_jobs_lock:
                 snapshot, clip, state = subtitle_state(project_id, asset); entry = state["clip_states"][asset.clip_id]
                 if int(payload.get("revision", -1)) != int(entry.get("revision", 0)): return jsonify({"error": "Audio revision conflict", "revision": entry.get("revision", 0)}), 409
-                settings = validate_audio_settings(payload.get("audio"), float(clip.get("duration") or 0))
+                settings = validate_audio_state(payload.get("audio"), float(clip.get("duration") or 0))
                 updated = update_editing_clip(state, asset.clip_id, {"audio": settings}, clip.get("duration", 0)); app.job_manager._update(project_id, editing_state=updated)
                 saved = updated["clip_states"][asset.clip_id]
             return jsonify({"status": "saved", "revision": saved["revision"], "audio": saved["audio"]})
