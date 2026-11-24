@@ -483,7 +483,10 @@ def create_app(test_config=None):
 
     def run_subtitle_transcription(job_id, project_id, asset_id, language, revision):
         try:
-            asset = subtitle_asset(project_id, asset_id); media_root = project_media_root(app, {"id": asset.job_id}); relative = asset.media_relative_path.split("/", 1)[1] if asset.media_relative_path.startswith(("project/", "job/")) else asset.media_relative_path; media = safe_child(media_root, relative)
+            asset = subtitle_asset(project_id, asset_id); snapshot = app.job_manager.snapshot(project_id) or app.job_manager.snapshot(asset.job_id)
+            if snapshot is None: raise ClipError("Selected project is no longer available")
+            media_root = project_media_root(app, snapshot); relative = asset.media_relative_path.split("/", 1)[1] if asset.media_relative_path.startswith(("project/", "job/")) else asset.media_relative_path; media = safe_child(media_root, relative)
+            if not media.is_file(): raise ClipError("Selected video is no longer available")
             with tempfile.TemporaryDirectory(prefix="subtitle-transcription-") as work:
                 transcript = transcribe_asset(media, Path(work), language=language, timeout=180)
             with app.subtitle_jobs_lock:

@@ -1,5 +1,7 @@
 import tempfile
 import unittest
+import time
+from unittest import mock
 from pathlib import Path
 from app import create_app
 
@@ -17,5 +19,17 @@ class SubtitleStudioApiTests(unittest.TestCase):
         revision=self.client.get(self.url()).get_json()["revision"]
         for segments in ([{"start":1,"end":2,"text":""}],[{"start":1,"end":3,"text":"a"},{"start":2,"end":4,"text":"b"}]):
             self.assertEqual(self.client.patch(self.url(),json={"revision":revision,"segments":segments}).status_code,400)
+
+    def test_transcription_worker_uses_structured_project_media_root(self):
+        captured=[]
+        def fake_transcribe(path, work, **kwargs):
+            captured.append(Path(path)); return {"schema_version":"transcript.v1","language":"en","segments":[{"id":0,"start":0,"end":1,"text":"Hello"}],"engine":"test","model":"test"}
+        with mock.patch("app.transcribe_asset", side_effect=fake_transcribe):
+            response=self.client.post(f"/api/studios/projects/{self.job}/assets/{self.asset}/transcription",json={"language":"en"}); self.assertEqual(response.status_code,202); job_id=response.get_json()["job"]["id"]
+            for _ in range(30):
+                status=self.client.get(f"/api/studios/transcription/{job_id}").get_json()
+                if status.get("status") in {"completed","failed"}: break
+                time.sleep(.02)
+        self.assertEqual(status["status"],"completed"); self.assertEqual(captured[0],self.project/"shorts"/"clip.mp4")
 
 if __name__ == "__main__": unittest.main()

@@ -89,6 +89,8 @@ def _safe_relative(value):
 
 
 def _under(root: Path, relative: str):
+    if root is None:
+        raise AssetNotFound("No approved storage root for asset")
     root = root.resolve()
     candidate = (root / Path(*PurePosixPath(relative).parts)).resolve(strict=False)
     if candidate != root and root not in candidate.parents:
@@ -193,7 +195,10 @@ def build_inventory(records: Iterable[Mapping], *, job_root=None, projects_root=
             project_dir = _under(projects_root, _safe_relative(record["project_folder"]))
         base = project_dir if project_dir and project_dir.is_dir() else None
         for clip in list(record.get("clips") or []) + list(record.get("edited_clips") or []):
-            asset = _record_asset(record, clip, base, job_root / _text(record.get("id")) if job_root and record.get("id") else None, project_id in trashed or bool(clip.get("trashed")))
+            try:
+                asset = _record_asset(record, clip, base, job_root / _text(record.get("id")) if job_root and record.get("id") else None, project_id in trashed or bool(clip.get("trashed")))
+            except AssetNotFound:
+                continue
             if asset and asset.availability == "available":
                 found.setdefault(asset.asset_id, asset)
     return sorted(found.values(), key=lambda item: (item.project_id, item.media_relative_path, item.asset_id))
