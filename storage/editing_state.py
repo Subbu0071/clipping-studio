@@ -1,0 +1,40 @@
+"""Versioned, non-destructive editing state layered over existing job.v1 data."""
+import copy
+from datetime import datetime, timezone
+
+SCHEMA_VERSION = "editing-state.v1"
+
+def utc_now(): return datetime.now(timezone.utc).isoformat(timespec="seconds")
+def _number(value, name, minimum=None):
+    try: result = float(value)
+    except (TypeError, ValueError): raise ValueError(f"{name} must be a number")
+    if minimum is not None and result < minimum: raise ValueError(f"{name} must be at least {minimum}")
+    return round(result, 3)
+
+def source_identity(job, clip):
+    return {"project_id": str(job.get("project_id") or job.get("id")), "clip_id": str(clip.get("clip_id") or f"clip:{job.get('id')}:{clip.get('filename')}"), "canonical_original_source": str(clip.get("source_filename") or clip.get("filename") or ""), "original_generated_clip": str(clip.get("filename") or "")}
+
+def initialize(job, clip):
+    identity = source_identity(job, clip); start = _number(clip.get("start", 0), "start", 0); duration = _number(clip.get("duration", 0), "duration", 0)
+    state = copy.deepcopy(job.get("editing_state") or {}); state.setdefault("schema_version", SCHEMA_VERSION); state.setdefault("project_id", identity["project_id"]); state.setdefault("clip_states", {})
+    state["clip_states"].setdefault(identity["clip_id"], {**identity, "original_source_relative": {"start": start, "end": round(start + duration, 3)}, "trim": {"start": start, "end": round(start + duration, 3)}, "captions": {"segments": copy.deepcopy(clip.get("caption_segments") or []), "style": copy.deepcopy(clip.get("caption_style") or {})}, "layout": {}, "audio": {}, "visual": {}, "export_history": [], "revision": 0})
+    state.setdefault("updated_at", utc_now()); return state
+
+def update_clip(state, clip_id, changes, duration):
+    if not isinstance(changes, dict): raise ValueError("changes must be an object")
+    result = copy.deepcopy(state); entry = result.get("clip_states", {}).get(clip_id)
+    if not entry: raise ValueError("Unknown clip identifier")
+    trim = changes.get("trim")
+    if trim is not None:
+        start = _number(trim.get("start"), "trim.start", 0); end = _number(trim.get("end"), "trim.end", 0)
+        if end <= start or end > _number(duration, "duration", 0) + .001: raise ValueError("Trim boundaries must be ordered and within the original clip")
+        entry["trim"] = {"start": start, "end": end}
+    for key in ("captions", "layout", "audio", "visual"):
+        if key in changes:
+            if not isinstance(changes[key], dict): raise ValueError(f"{key} must be an object")
+            entry[key] = {**entry.get(key, {}), **copy.deepcopy(changes[key])}
+    entry["revision"] = int(entry.get("revision", 0)) + 1; result["updated_at"] = utc_now(); return result
+
+def time_coordinates(source_start, original_start, trimmed_start, value):
+    source = _number(source_start, "source_start", 0) + _number(value, "value", 0); original = source - _number(original_start, "original_start", 0); trimmed = original - _number(trimmed_start, "trimmed_start", 0)
+    return {"source_relative": round(source, 3), "original_clip_relative": round(original, 3), "trimmed_output_relative": round(trimmed, 3)}

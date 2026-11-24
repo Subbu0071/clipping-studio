@@ -25,6 +25,7 @@ from core.batch_clips import run_batch
 from services.subtitles import write_srt, write_ass, write_vtt, burn_subtitles, transcript_captions, validate_style
 from storage.job_storage import JobStore, SCHEMA_VERSION
 from storage.trash_storage import TrashStorage
+from storage.editing_state import SCHEMA_VERSION as EDITING_STATE_SCHEMA, initialize as initialize_editing_state, update_clip as update_editing_clip
 from core.smart_reframe import analyze_reframe
 from core.project_naming import clip_filename, clip_title, project_name, slugify
 from core.layouts import analyze_layout, validate_layout_mode
@@ -633,6 +634,31 @@ def create_app(test_config=None):
             return jsonify({"error": "Job not found"}), 404
         return jsonify({"job": public_job(snapshot)})
 
+    @app.get("/api/projects/<project_id>/editing-state")
+    def get_editing_state(project_id):
+        snapshot = app.job_manager.snapshot(project_id)
+        if snapshot is None: return jsonify({"error": "Project not found"}), 404
+        state = snapshot.get("editing_state") or {}
+        for clip in (snapshot.get("edited_clips") or snapshot.get("clips") or []):
+            state = initialize_editing_state({**snapshot, "editing_state": state}, clip)
+        return jsonify({"schema_version": EDITING_STATE_SCHEMA, "project_id": project_id, "state": state})
+
+    @app.patch("/api/projects/<project_id>/editing-state")
+    def patch_editing_state(project_id):
+        snapshot = app.job_manager.snapshot(project_id); payload = request.get_json(silent=True) or {}
+        if snapshot is None: return jsonify({"error": "Project not found"}), 404
+        requested_clip_id = str(payload.get("clip_id") or "")
+        clip = next((item for item in (snapshot.get("edited_clips") or snapshot.get("clips") or []) if str(item.get("clip_id") or item.get("filename")) == requested_clip_id), None)
+        if not clip: return jsonify({"error": "Unknown clip identifier"}), 400
+        try:
+            state = initialize_editing_state({**snapshot, "editing_state": snapshot.get("editing_state") or {}}, clip)
+            clip_id = str(clip.get("clip_id") or f"clip:{snapshot.get('id')}:{clip.get('filename')}")
+            current = state["clip_states"][clip_id].get("revision", 0)
+            if payload.get("revision") is not None and int(payload["revision"]) != current: return jsonify({"error": "Editing state revision conflict", "revision": current}), 409
+            state = update_editing_clip(state, clip_id, payload.get("changes") or {}, clip.get("duration", 0)); app.job_manager._update(project_id, editing_state=state)
+            return jsonify({"schema_version": EDITING_STATE_SCHEMA, "state": state})
+        except (TypeError, ValueError) as exc: return jsonify({"error": str(exc)}), 400
+
     @app.post("/api/jobs/<job_id>/retry")
     def retry_job(job_id):
         snapshot = app.job_manager.snapshot(job_id)
@@ -699,9 +725,12 @@ def create_app(test_config=None):
                     entry["filename"] = f"{stem}_v{version:02d}.mp4"
                 if (snapshot.get("source") or {}).get("framing_mode") == "smart":
                     entry["framing"] = analyze_reframe(source_path, entry["start"], entry["duration"])
-                layout_mode = (snapshot.get("source") or {}).get("layout_mode", "solo_focus")
+                layout_mode = validate_layout_mode(edit.get("layout_mode") or (snapshot.get("source") or {}).get("layout_mode", "solo_focus"))
+                entry["layout_mode"] = layout_mode
                 if layout_mode != "solo_focus":
                     entry["layout"] = analyze_layout(source_path, entry["start"], entry["duration"], layout_mode)
+                else:
+                    entry.pop("layout", None)
                 edited_manifest.append(entry)
             edited_dir = safe_child(edited_root, f"clips-edited-{uuid.uuid4().hex}" if not snapshot.get("project_output_dir") else ".")
             edited_manifest_path = safe_child(job_dir, f"manifest-edited-{uuid.uuid4().hex}.json")
@@ -718,7 +747,7 @@ def create_app(test_config=None):
                 media_path = f"project/edited/{entry['filename']}" if snapshot.get("project_output_dir") else f"{edited_dir.name}/{entry['filename']}"
                 clips.append({**entry, **metadata_summary(clip_path), "trash_item_id": app.trash_storage._item_id(job_id, entry["filename"]), "media_url": f"/media/{job_id}/{media_path}", "framing_mode": framing.get("mode", "center_crop"), "framing_fallback": bool(framing.get("fallback", False)), "framing_reason": framing.get("reason"), "face_detected": bool(framing.get("face_detected", False)), "tracking_applied": bool(framing.get("tracking_applied", False)), "center_fallback": bool(framing.get("center_fallback", False)), "face_samples": int(framing.get("face_samples", 0)), "face_detections": int(framing.get("face_detections", 0)), "face_track_count": int(framing.get("face_track_count", 0)), "subject_switches": int(framing.get("subject_switches", 0)), "active_speaker_evidence": framing.get("active_speaker_evidence"), "layout_mode": layout.get("mode", "solo_focus"), "layout_requested": layout.get("requested_mode", "solo_focus"), "layout_fallback": bool(layout.get("fallback", False)), "layout_reason": layout.get("reason")})
             records = list(snapshot.get("export_records") or [])
-            records.append({"kind": "boundary-edit", "created_at": utc_now(), "directory": edited_dir.name, "filenames": [entry["filename"] for entry in edited_manifest]})
+            records.append({"kind": "boundary-edit", "created_at": utc_now(), "directory": edited_dir.name, "filenames": [entry["filename"] for entry in edited_manifest], "layout_modes": [entry.get("layout_mode", "solo_focus") for entry in edited_manifest]})
             app.job_manager._update(job_id, edited_clips=clips, export_records=records)
             return jsonify({"clips": clips}), 200
         except (ClipError, OSError, ValueError, TypeError) as exc:
@@ -754,9 +783,12 @@ def create_app(test_config=None):
         filename = str(payload.get("filename", ""))
         if Path(filename).name != filename or Path(filename).suffix.lower() != ".mp4":
             return jsonify({"error": "Invalid clip filename"}), 400
-        entry = next((item for item in snapshot.get("clips", []) if item.get("filename") == filename), None)
+        clip_entries = list(snapshot.get("clips", [])) + list(snapshot.get("edited_clips", []))
+        matches = [item for item in clip_entries if item.get("filename") == filename]
+        media_reference = payload.get("media_url")
+        entry = next((item for item in matches if media_reference and item.get("media_url") == media_reference), None) if media_reference else (matches[0] if matches else None)
         if entry is None:
-            return jsonify({"error": "Unknown clip filename"}), 400
+            return jsonify({"error": "Unknown clip filename or media reference"}), 400
         if not transcript_path.is_file() and payload.get("captions") is None:
             reason = (snapshot.get("detection") or {}).get("reason", "transcription was unavailable")
             return jsonify({"error": f"Captions unavailable: Basic fallback used ({reason}); provide manual caption segments"}), 409
@@ -766,34 +798,58 @@ def create_app(test_config=None):
             style = validate_style(payload.get("style"))
             transcript = json.loads(transcript_path.read_text(encoding="utf-8")) if transcript_path.is_file() else {"segments": []}
             requested = payload.get("captions")
+            clip_offset = float(payload.get("clip_offset", 0))
+            editor_duration = float(payload.get("editor_duration", float(entry["duration"]) - clip_offset))
+            if not math.isfinite(clip_offset) or not math.isfinite(editor_duration) or clip_offset < 0 or editor_duration < 0 or clip_offset + editor_duration > float(entry["duration"]) + 0.05:
+                raise ClipError("Caption editor range is outside the selected clip")
+            editor_start = editor_end = None
+            if payload.get("editor_start") is not None or payload.get("editor_end") is not None:
+                editor_start = float(payload.get("editor_start")); editor_end = float(payload.get("editor_end"))
+                if not math.isfinite(editor_start) or not math.isfinite(editor_end) or editor_end <= editor_start or not math.isclose(editor_start - float(entry["start"]), clip_offset, abs_tol=0.05) or not math.isclose(editor_end - editor_start, editor_duration, abs_tol=0.05):
+                    raise ClipError("Caption source and clip-relative editor ranges do not match")
             if requested is not None:
                 if not isinstance(requested, list):
                     raise ClipError("Caption segments must be a list")
-                items = []
+                editor_items = []
                 for index, caption in enumerate(requested, 1):
                     start = float(caption.get("start")); end = float(caption.get("end")); text_value = str(caption.get("text", "")).strip()
-                    if not math.isfinite(start) or not math.isfinite(end) or start < 0 or end <= start or end > float(entry["duration"]) + 0.05 or not text_value:
-                        raise ClipError("Caption segment is outside the clip or empty")
-                    items.append({"index": index, "start": round(start, 3), "end": round(end, 3), "text": text_value})
+                    if not math.isfinite(start) or not math.isfinite(end) or start < 0 or end <= start or end > editor_duration + 0.05 or not text_value:
+                        raise ClipError("Caption segment is outside the selected editor range or empty")
+                    editor_items.append({"index": index, "start": round(start, 3), "end": round(end, 3), "text": text_value})
+                items = [{**caption, "start": round(caption["start"] + clip_offset, 3), "end": round(caption["end"] + clip_offset, 3)} for caption in editor_items]
             else:
-                items = transcript_captions(transcript, entry["start"], entry["start"] + entry["duration"])
+                full_items = transcript_captions(transcript, entry["start"], entry["start"] + entry["duration"])
+                editor_items = []
+                for caption in full_items:
+                    start = max(float(caption["start"]), clip_offset)
+                    end = min(float(caption["end"]), clip_offset + editor_duration)
+                    if end > start:
+                        editor_items.append({**caption, "start": round(start - clip_offset, 3), "end": round(end - clip_offset, 3), "index": len(editor_items) + 1})
+                items = [{**caption, "start": round(caption["start"] + clip_offset, 3), "end": round(caption["end"] + clip_offset, 3)} for caption in editor_items]
             target = safe_child(media_root, "captions")
             target.mkdir(exist_ok=True)
             stem = Path(filename).stem + "-" + uuid.uuid4().hex[:10]
             caption_prefix = f"/media/{job_id}/project/captions" if snapshot.get("project_output_dir") else f"/media/{job_id}/captions"
-            response = {"captions": items, "caption_available": bool(items), "caption_status": "Captions ready" if items else "No transcript text in this clip"}
+            response = {"captions": editor_items, "caption_available": bool(editor_items), "caption_status": "Captions ready" if editor_items else "No transcript text in this clip", "style": style}
             vtt = target / f"{stem}.vtt"; write_vtt(items, vtt); response["vtt_url"] = f"{caption_prefix}/{vtt.name}"
             if fmt in {"srt", "both"}:
                 out = target / f"{stem}.srt"; write_srt(items, out); response["srt_url"] = f"{caption_prefix}/{out.name}"
             if fmt in {"ass", "both"} or payload.get("burn"):
                 out = target / f"{stem}.ass"; write_ass(items, out, style); response["ass_url"] = f"{caption_prefix}/{out.name}"
             if payload.get("burn"):
-                source = safe_child(media_root, "shorts" if (media_root / "shorts").is_dir() else "clips") / filename
-                if not source.is_file(): raise ClipError("Clip source is unavailable")
+                media_url = str(entry.get("media_url", ""))
+                prefix = f"/media/{job_id}/"
+                if media_url.startswith(prefix):
+                    relative_media = media_url[len(prefix):]
+                    if relative_media.startswith("project/"): relative_media = relative_media[len("project/"):]
+                    source = safe_child(media_root, relative_media)
+                else:
+                    source = safe_child(media_root, "shorts" if (media_root / "shorts").is_dir() else "clips") / filename
+                if not source.is_file(): raise ClipError("Selected clip media is unavailable")
                 out = target / f"{stem}-captioned.mp4"; burn_subtitles(source, response.get("ass_url") and target / Path(response["ass_url"]).name, out)
                 response["burned_url"] = f"{caption_prefix}/{out.name}"; response["display_media_url"] = response["burned_url"]
             exports = list(snapshot.get("caption_exports") or [])
-            exports.append({"created_at": utc_now(), "filename": filename, "captions": items, "style": style, "vtt": response.get("vtt_url"), "srt": response.get("srt_url"), "ass": response.get("ass_url"), "burned": response.get("burned_url")})
+            exports.append({"created_at": utc_now(), "filename": filename, "media_url": entry.get("media_url"), "captions": items, "editor_captions": editor_items, "clip_offset": clip_offset, "editor_start": editor_start, "editor_end": editor_end, "style": style, "vtt": response.get("vtt_url"), "srt": response.get("srt_url"), "ass": response.get("ass_url"), "burned": response.get("burned_url")})
             app.job_manager._update(job_id, caption_exports=exports)
             return jsonify(response)
         except (ClipError, OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
@@ -829,6 +885,24 @@ def public_job(job):
     result["source"] = source
     # Trashed reels remain in persisted history, but are not active editor or
     # gallery media. The Trash API is the authoritative history for them.
+    caption_exports = result.get("caption_exports") or []
+    def restore_caption_state(items):
+        for clip in items:
+            if not isinstance(clip, dict) or not clip.get("filename"):
+                continue
+            clip.setdefault("clip_id", hashlib.sha256(f"clip:{job.get('id')}:{clip['filename']}".encode()).hexdigest()[:32])
+            clip.setdefault("title", Path(clip["filename"]).stem)
+            saved = next((item for item in reversed(caption_exports) if isinstance(item, dict) and item.get("filename") == clip["filename"] and (not item.get("media_url") or item.get("media_url") == clip.get("media_url"))), None)
+            if saved:
+                clip["caption_segments"] = saved.get("editor_captions", saved.get("captions", []))
+                clip["caption_style"] = saved.get("style", {})
+                clip["caption_available"] = bool(saved.get("captions"))
+                if saved.get("editor_start") is not None and saved.get("editor_end") is not None:
+                    clip["editor_trim_start"] = saved["editor_start"]
+                    clip["editor_trim_end"] = saved["editor_end"]
+                if saved.get("burned"):
+                    clip["captioned_media_url"] = saved["burned"]
+                    clip["display_media_url"] = saved["burned"]
     clips = result.get("clips")
     if isinstance(clips, list):
         result["trashed_clip_count"] = sum(1 for clip in clips if isinstance(clip, dict) and clip.get("trashed"))
@@ -836,10 +910,11 @@ def public_job(job):
         for clip in active_clips:
             if isinstance(clip, dict) and clip.get("filename") and not clip.get("trash_item_id"):
                 clip["trash_item_id"] = hashlib.sha256(f"clip:{job.get('id')}:{clip['filename']}".encode()).hexdigest()[:32]
-            if isinstance(clip, dict) and clip.get("filename"):
-                clip.setdefault("clip_id", hashlib.sha256(f"clip:{job.get('id')}:{clip['filename']}".encode()).hexdigest()[:32])
-                clip.setdefault("title", Path(clip["filename"]).stem)
+        restore_caption_state(active_clips)
         result["clips"] = active_clips
+    edited = result.get("edited_clips")
+    if isinstance(edited, list):
+        restore_caption_state([clip for clip in edited if isinstance(clip, dict) and not clip.get("trashed")])
     return result
 
 
