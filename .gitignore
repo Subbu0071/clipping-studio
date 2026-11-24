@@ -7,6 +7,22 @@ logs/
 backups/
 .web_staging/
 
+# Personal reusable audio assets and license records.
+# Keep the directory structure, but never commit user audio or license documents.
+audio_assets/*
+audio_assets/*/*
+!audio_assets/README.md
+!audio_assets/background_music/
+!audio_assets/sound_effects/
+!audio_assets/voiceovers/
+!audio_assets/ambient_sounds/
+!audio_assets/intro_outro/
+!audio_assets/uncategorized/
+!audio_assets/licenses/
+!audio_assets/*/.gitkeep
+audio_assets/licenses/*
+!audio_assets/licenses/.gitkeep
+
 # Python and test artifacts.
 __pycache__/
 *.py[cod]
