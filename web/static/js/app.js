@@ -445,9 +445,11 @@
     $$(".nav-item").forEach((button) => button.addEventListener("click", () => showView(button.dataset.section)));
     $$('[data-go]').forEach((button) => button.addEventListener("click", () => showView(button.dataset.go)));
     $$(".tab").forEach((button) => button.addEventListener("click", () => { state.mode = button.dataset.mode; switchSourceMode(); }));
-    $$(".library-tab").forEach((button) => button.addEventListener("click", () => { $$(".library-tab").forEach((tab) => tab.classList.remove("active")); button.classList.add("active"); $("#library-projects").classList.toggle("hidden", button.dataset.libraryTab !== "projects"); $("#library-videos").classList.toggle("hidden", button.dataset.libraryTab !== "videos"); }));
-    $("#job-form").addEventListener("submit", submitJob); $("#export-edits").addEventListener("click", exportEdits); $("#refresh-button").addEventListener("click", () => { stopPolling(); loadWorkspace(); });
-    $("#file-input").addEventListener("change", (event) => { if (event.target.files[0]) text("#file-label", event.target.files[0].name); });
+    $$(".library-tab").forEach((button) => button.addEventListener("click", () => { $$(".library-tab").forEach((tab) => tab.classList.remove("active")); button.classList.add("active"); $("#library-projects")?.classList.toggle("hidden", button.dataset.libraryTab !== "projects"); $("#library-videos")?.classList.toggle("hidden", button.dataset.libraryTab !== "videos"); }));
+    const refresh = $("#refresh-button"); if (refresh) refresh.addEventListener("click", () => { stopPolling(); loadWorkspace(); });
+    const jobForm = $("#job-form"); if (jobForm) jobForm.addEventListener("submit", submitJob); else diag("error", "Generator form is unavailable on this page; refresh the application.");
+    const exportEditsButton = $("#export-edits"); if (exportEditsButton) exportEditsButton.addEventListener("click", exportEdits);
+    const fileInput = $("#file-input"); if (fileInput) fileInput.addEventListener("change", (event) => { if (event.target.files[0]) text("#file-label", event.target.files[0].name); });
     // Legacy startup contract: ensureFramingControl(); ensureLayoutControl(); ensureTrashView(); showView("dashboard"); loadWorkspace();
     ensureFramingControl(); ensureLayoutControl(); ensureTrashView(); showView((location.hash || "#dashboard").slice(1) || "dashboard"); loadWorkspace(); ensureProjectNameControl();
   }
