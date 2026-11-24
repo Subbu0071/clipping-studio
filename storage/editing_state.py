@@ -71,6 +71,13 @@ def validate_audio_state(value, duration, max_tracks=4):
     value = copy.deepcopy(value or {})
     tracks = value.get("tracks") or []
     if not isinstance(tracks, list) or len(tracks) > max_tracks: raise ValueError(f"Audio supports at most {max_tracks} tracks")
+    if not tracks:
+        tracks = [
+            {"track_id": uuid.uuid4().hex, "name": "Original Audio", "category": "original", "order": 0, "volume": 1, "pan": 0, "muted": False, "locked": True, "segments": []},
+            {"track_id": uuid.uuid4().hex, "name": "Background Music", "category": "music", "order": 1, "volume": .25, "pan": 0, "muted": False, "locked": False, "segments": []},
+            {"track_id": uuid.uuid4().hex, "name": "Voiceover", "category": "voiceover", "order": 2, "volume": 1, "pan": 0, "muted": False, "locked": False, "segments": []},
+            {"track_id": uuid.uuid4().hex, "name": "Sound Effects", "category": "sfx", "order": 3, "volume": .8, "pan": 0, "muted": False, "locked": False, "segments": []},
+        ]
     normalized = []
     for track in tracks:
         if not isinstance(track, dict): raise ValueError("Audio tracks must be objects")
