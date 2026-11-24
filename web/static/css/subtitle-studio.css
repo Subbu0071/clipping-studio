@@ -31,3 +31,31 @@
 .subtitle-ruler-mark { position:absolute; top:0; transform:translateX(-50%); white-space:nowrap; padding-top:5px; }
 .subtitle-ruler-mark::before { content:""; display:block; height:5px; border-left:1px solid var(--muted); margin:0 auto 2px; }
 #subtitle-playhead { position:absolute; top:20px; bottom:0; width:2px; background:#ff8db5; pointer-events:none; z-index:4; }
+
+/* The studio is viewport-owned: the inspector and media lists scroll inside their
+   panels instead of increasing the page height. */
+.studio-view.active:has(.subtitle-studio-grid) { height:calc(100vh - 150px); min-height:520px; }
+.studio-view:has(.subtitle-studio-grid) .studio-shell { height:100%; min-height:0; display:grid; grid-template-rows:minmax(0,1fr) auto; gap:12px; overflow:hidden; }
+.subtitle-studio-grid { height:100%; min-height:0; overflow:hidden; grid-template-columns:220px minmax(0,1fr) 320px; }
+.subtitle-media-panel,.subtitle-preview-panel,.subtitle-workspace-panel { min-height:0; overflow:hidden; }
+.subtitle-project-list,.subtitle-segments { min-height:0; overflow:auto; scrollbar-color:#3a4054 #10141d; }
+.subtitle-project-list { flex:1; max-height:none; }
+.subtitle-workspace-panel { display:flex; flex-direction:column; }
+.subtitle-workspace-panel .subtitle-actions { flex:0 0 auto; }
+.subtitle-workspace-panel .subtitle-segments { flex:1 1 auto; }
+.subtitle-preview-stage { min-height:0; height:100%; }
+.subtitle-preview-stage video { width:100%; height:100%; max-width:100%; max-height:100%; object-fit:contain; }
+.subtitle-timeline { min-height:128px; height:140px; overflow:hidden; }
+.subtitle-timeline-scroll { height:92px; overflow-x:auto; overflow-y:hidden; scrollbar-color:#3a4054 #10141d; }
+.subtitle-timeline-canvas { height:84px; }
+.subtitle-overlay { position:absolute; z-index:2; pointer-events:none; transform:translateX(-50%); max-width:90%; }
+@media(max-width:1100px) and (min-width:721px) {
+  .subtitle-studio-grid { grid-template-columns:200px minmax(0,1fr) 280px; }
+}
+@media(max-width:720px) {
+  .studio-view.active:has(.subtitle-studio-grid) { height:auto; min-height:0; }
+  .studio-view:has(.subtitle-studio-grid) .studio-shell { height:auto; overflow:visible; }
+  .subtitle-studio-grid { height:auto; overflow:visible; }
+  .subtitle-preview-stage { height:min(65vh,420px); min-height:260px; }
+  .subtitle-timeline { height:140px; }
+}

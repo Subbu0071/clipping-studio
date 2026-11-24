@@ -542,6 +542,21 @@
       mark.textContent = formatTime(time);
       ruler.append(mark);
     }
+    track.innerHTML = "";
+    state.subtitle.captions.segments.forEach((segment) => {
+      const block = document.createElement("button");
+      block.type = "button";
+      block.className = "subtitle-block";
+      block.dataset.timelineSegment = segment.id;
+      block.innerHTML = `<i class="subtitle-resize left" data-edge="start"></i><span>${escape(segment.text || "Untitled segment")}</span><i class="subtitle-resize right" data-edge="end"></i>`;
+      block.addEventListener("click", (event) => {
+        if (event.target.closest(".subtitle-resize")) return;
+        state.subtitle.selectedId = segment.id;
+        if (video) video.currentTime = segment.start;
+        repairedRenderSegments();
+      });
+      track.append(block);
+    });
     track.querySelectorAll("[data-timeline-segment]").forEach((block) => {
       const segment = state.subtitle.captions.segments.find((item) => item.id === block.dataset.timelineSegment);
       if (!segment) return;
@@ -552,6 +567,38 @@
     const playhead = $("#subtitle-playhead") || (() => { const node = document.createElement("div"); node.id = "subtitle-playhead"; canvas.append(node); return node; })();
     playhead.style.left = `${Math.max(0, Math.min(duration, Number(video.currentTime) || 0)) / duration * 100}%`;
     text("#subtitle-timeline-time", `${formatTime(video.currentTime)} / ${formatTime(duration)}`);
+  }
+
+  function repairedUpdateOverlay() {
+    const video = $("#subtitle-preview");
+    const overlay = $("#subtitle-overlay");
+    const stage = $(".subtitle-preview-stage");
+    const segments = state.subtitle?.captions?.segments || [];
+    if (!video || !overlay || !stage) return;
+    const active = segments.find((segment) => video.currentTime >= Number(segment.start) && video.currentTime < Number(segment.end) && String(segment.text || "").trim());
+    if (!active || !video.videoWidth || !video.videoHeight) {
+      overlay.textContent = "";
+      return;
+    }
+    const videoRect = video.getBoundingClientRect();
+    const stageRect = stage.getBoundingClientRect();
+    const style = state.subtitle.captions.style || {};
+    const align = Number(style.alignment || 2);
+    const x = videoRect.left - stageRect.left + videoRect.width / 2;
+    const y = align === 7 ? videoRect.top - stageRect.top + videoRect.height * .12 : align === 5 ? videoRect.top - stageRect.top + videoRect.height / 2 : videoRect.bottom - stageRect.top - videoRect.height * .12;
+    overlay.textContent = active.text;
+    overlay.style.left = `${x}px`;
+    overlay.style.top = `${y}px`;
+    overlay.style.bottom = "auto";
+    overlay.style.fontFamily = style.font_name || "Arial";
+    overlay.style.fontSize = `${Math.max(12, Math.min(64, Number(style.font_size) || 42) * Math.max(.45, videoRect.width / 720))}px`;
+    overlay.style.fontWeight = style.bold ? "700" : "400";
+    overlay.style.fontStyle = style.italic ? "italic" : "normal";
+    overlay.style.color = style.primary_color || "#ffffff";
+    overlay.style.textShadow = `${Number(style.outline || 0)}px ${Number(style.outline || 0)}px ${Math.max(2, Number(style.shadow || 0) * 2)}px ${style.outline_color || "#000000"}`;
+    const duration = Number(video.duration || state.subtitle.asset.duration || 0);
+    const playhead = $("#subtitle-playhead");
+    if (playhead && duration > 0) playhead.style.left = `${Math.max(0, Math.min(duration, video.currentTime)) / duration * 100}%`;
   }
 
   function init() {
@@ -567,6 +614,7 @@
     // Legacy startup contract: ensureFramingControl(); ensureLayoutControl(); ensureTrashView(); showView("dashboard"); loadWorkspace();
     renderSubtitleSegments = repairedRenderSegments;
     renderSubtitleTimeline = repairedRenderTimeline;
+    updateSubtitleOverlay = repairedUpdateOverlay;
     saveSubtitleState = repairedSaveSubtitleState;
     ensureFramingControl(); ensureLayoutControl(); ensureTrashView(); showView((location.hash || "#dashboard").slice(1) || "dashboard"); loadWorkspace(); ensureProjectNameControl();
   }
