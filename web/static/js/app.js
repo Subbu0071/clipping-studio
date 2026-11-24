@@ -615,6 +615,10 @@
     renderSubtitleSegments = repairedRenderSegments;
     renderSubtitleTimeline = repairedRenderTimeline;
     updateSubtitleOverlay = repairedUpdateOverlay;
+    window.addEventListener("resize", () => {
+      repairedRenderTimeline();
+      repairedUpdateOverlay();
+    }, { passive: true });
     saveSubtitleState = repairedSaveSubtitleState;
     ensureFramingControl(); ensureLayoutControl(); ensureTrashView(); showView((location.hash || "#dashboard").slice(1) || "dashboard"); loadWorkspace(); ensureProjectNameControl();
   }
