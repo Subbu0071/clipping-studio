@@ -19,6 +19,25 @@ function Test-PortFree([int]$Port) {
   return -not (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
 }
 
+function Test-BrowserRestrictedPort([int]$Port) {
+  $restricted = @(1,7,9,11,13,15,17,19,20,21,22,23,25,37,42,43,53,69,77,79,87,95,101,102,103,104,109,110,111,113,115,117,119,123,135,137,139,143,161,179,389,427,465,512,513,514,515,526,530,531,532,540,548,554,556,563,587,601,636,993,995,2049,3659,4045,5060,5061,6000,6566,6665,6666,6667,6668,6669,6697,10080)
+  return $restricted -contains $Port
+}
+
+function Assert-BrowserSafePort([int]$Port) {
+  if ($Port -lt 1024 -or $Port -gt 65535) { throw "Requested port $Port is invalid. Choose a TCP port between 1024 and 65535." }
+  if (Test-BrowserRestrictedPort $Port) { throw "Requested port $Port is blocked by Chromium/browser safety rules. Choose a browser-safe port such as 5062." }
+}
+
+function Find-BrowserSafePort([int]$StartPort) {
+  $candidate = $StartPort
+  while ($candidate -le 65535) {
+    if (-not (Test-BrowserRestrictedPort $candidate) -and (Test-PortFree $candidate)) { return $candidate }
+    $candidate++
+  }
+  throw "No available browser-safe TCP port was found from $StartPort through 65535."
+}
+
 function Test-CurrentProjectProcess($ProcessId) {
   $candidate = Get-CimInstance Win32_Process -Filter "ProcessId=$ProcessId" -ErrorAction SilentlyContinue
   if (-not $candidate) { return $false }
@@ -44,6 +63,15 @@ function Get-ReadinessFailure([string]$BaseUrl, [int]$ExpectedPort) {
   return $null
 }
 
+Assert-BrowserSafePort $PreferredPort
+
+$stale = Get-NetTCPConnection -LocalPort 5060 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($stale -and (Test-CurrentProjectProcess $stale.OwningProcess)) {
+  Write-Warning "Stopping verified stale Clipping Studio process $($stale.OwningProcess) on browser-restricted port 5060."
+  Stop-Process -Id $stale.OwningProcess -Force -ErrorAction Stop
+  Start-Sleep -Milliseconds 250
+}
+
 $port = $PreferredPort
 $existing = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($existing) {
@@ -53,14 +81,14 @@ if ($existing) {
     $reuseFailure = Get-ReadinessFailure $url $port
     if (-not $reuseFailure) {
       Write-Host "Clipping Studio $expectedVersion is already running at $url (PID $($existing.OwningProcess))."
-      Start-Process $url
+      try { Start-Process $url -ErrorAction Stop } catch { Write-Warning "Could not open the browser automatically: $($_.Exception.Message). Open $url manually." }
       exit 0
     }
     Write-Warning "Port $port is not reusable: $reuseFailure. It will not be stopped."
   } else {
     Write-Warning "Port $port is occupied by a process that is not this Clipping Studio project; it will not be stopped."
   }
-  do { $port++ } until (Test-PortFree $port)
+  $port = Find-BrowserSafePort ($port + 1)
 }
 
 $env:CLIPPING_STUDIO_PORT = "$port"
@@ -73,7 +101,7 @@ $lastReadinessFailure = $null
 for ($i = 0; $i -lt 40; $i++) {
   Start-Sleep -Milliseconds 500
   $readinessFailure = Get-ReadinessFailure $url $port
-  if (-not $readinessFailure) { Write-Host "Clipping Studio $expectedVersion running at $url"; Start-Process $url; exit 0 }
+  if (-not $readinessFailure) { Write-Host "Clipping Studio $expectedVersion running at $url"; try { Start-Process $url -ErrorAction Stop } catch { Write-Warning "Could not open the browser automatically: $($_.Exception.Message). Open $url manually." }; exit 0 }
   if ($readinessFailure -ne $lastReadinessFailure) { Write-Warning "Readiness check: $readinessFailure"; $lastReadinessFailure = $readinessFailure }
 }
 throw "Clipping Studio did not become ready. Check $log (PID $($process.Id))."
