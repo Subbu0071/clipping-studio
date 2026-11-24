@@ -34,6 +34,7 @@ from storage.asset_resolver import AssetResolutionError, build_inventory, resolv
 from storage.editing_state import validate_segments, project_segments_to_trim
 from core.transcription import TranscriptionUnavailable, transcribe as transcribe_asset
 from core.layout_settings import validate_layout_settings
+from services.layout_render import render_layout
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -569,6 +570,21 @@ def create_app(test_config=None):
                 settings=validate_layout_settings(payload.get("layout") or {}, clip.get("width"), clip.get("height")); updated=update_editing_clip(state,asset.clip_id,{"layout":settings},clip.get("duration",0)); app.job_manager._update(project_id,editing_state=updated); saved=updated["clip_states"][asset.clip_id]
             return jsonify({"status":"saved","revision":saved["revision"],"layout":saved["layout"]})
         except (ClipError, ValueError, TypeError) as exc: return jsonify({"error":str(exc)}),400
+
+    @app.post("/api/studios/projects/<project_id>/assets/<asset_id>/layout/render")
+    def render_layout_asset(project_id, asset_id):
+        try:
+            asset=subtitle_asset(project_id, asset_id); snapshot, clip, state=subtitle_state(project_id, asset); entry=state["clip_states"][asset.clip_id]
+            settings=validate_layout_settings(entry.get("layout") or {"aspect_ratio":"9:16","framing":"fit","background":"black"}, clip.get("width"), clip.get("height"))
+            media_root=project_media_root(app,snapshot); relative=asset.media_relative_path.split("/",1)[1] if asset.media_relative_path.startswith(("project/","job/")) else asset.media_relative_path; source=safe_child(media_root,relative)
+            if not source.is_file(): raise ClipError("Selected media is no longer available")
+            output_root=safe_child(media_root,"edited"); output_root.mkdir(parents=True,exist_ok=True); stem=Path(asset.filename).stem; version=2
+            while (output_root/f"{stem}_layout_v{version:02d}.mp4").exists(): version+=1
+            filename=f"{stem}_layout_v{version:02d}.mp4"; output=output_root/filename; rendered,checked=render_layout(source,output,settings,clip.get("width"),clip.get("height"))
+            meta=metadata_summary(rendered); media_path=f"project/edited/{filename}" if snapshot.get("project_output_dir") else f"edited/{filename}"; record={**clip,**meta,"filename":filename,"title":f"{clip.get('title') or stem} · Layout {checked['aspect_ratio']}","source_filename":asset.filename,"source_asset_id":asset.asset_id,"source_start":asset.source_start,"source_end":asset.source_end,"media_url":f"/media/{project_id}/{media_path}","clip_id":uuid.uuid4().hex,"asset_revision":"layout"+uuid.uuid4().hex[:10],"trash_item_id":app.trash_storage._item_id(project_id,filename)}
+            edited=list(snapshot.get("edited_clips") or []); edited.append(record); histories=list(snapshot.get("export_records") or []); histories.append({"kind":"layout-render","created_at":utc_now(),"source_asset_id":asset.asset_id,"filename":filename,"settings":checked}); app.job_manager._update(project_id,edited_clips=edited,export_records=histories)
+            return jsonify({"status":"completed","asset":{"filename":filename,"media_url":record["media_url"],"duration":meta["duration"],"width":meta["width"],"height":meta["height"]},"layout":checked})
+        except (ClipError, OSError, ValueError, TypeError) as exc: return jsonify({"error":str(exc)}),400
 
     def run_subtitle_transcription(job_id, project_id, asset_id, language, revision):
         try:
