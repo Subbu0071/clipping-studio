@@ -484,6 +484,8 @@ def create_app(test_config=None):
     def save_subtitles(project_id, asset_id):
         try:
             asset = subtitle_asset(project_id, asset_id); payload = request.get_json(silent=True) or {}; expected = int(payload.get("revision", -1)); changes = {"captions": {"segments": payload.get("segments", []), "coordinate_space": payload.get("coordinate_space", "asset-relative")}}
+            if payload.get("style") is not None:
+                changes["captions"]["style"] = validate_style(payload.get("style"))
             with app.subtitle_jobs_lock:
                 snapshot, clip, state = subtitle_state(project_id, asset); current = state["clip_states"][asset.clip_id].get("revision", 0)
                 if expected != current: return jsonify({"error": "Subtitle revision conflict", "revision": current}), 409

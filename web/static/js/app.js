@@ -39,12 +39,17 @@
     renderStudioShell(name);
   }
 
+  function subtitleTimelineTime(event, track) { const rect=track.getBoundingClientRect(), x=Math.max(0,Math.min(rect.width,event.clientX-rect.left))+track.scrollLeft, duration=Number(state.subtitle?.asset?.duration||$("#subtitle-preview")?.duration||1); return Math.max(0,Math.min(duration,x/Math.max(1,track.scrollWidth)*duration)); }
+  function renderSubtitleTimeline() { const timeline=$("#subtitle-timeline"), track=$("#subtitle-track"); if(!timeline||!track||!state.subtitle)return; const video=$("#subtitle-preview"), duration=Number(state.subtitle.asset.duration||video?.duration||1), zoom=Number(state.subtitle.zoom||1); timeline.style.setProperty("--timeline-width",Math.max(720,900*zoom)+"px"); track.innerHTML=(state.subtitle.captions.segments||[]).map(s=>'<button type="button" class="subtitle-block'+(state.subtitle.selectedId===s.id?' selected':'')+'" data-timeline-segment="'+escape(s.id)+'" style="left:'+(s.start/duration*100)+'%;width:'+Math.max(.6,(s.end-s.start)/duration*100)+'%"><i class="subtitle-resize left" data-edge="start"></i><span>'+escape(s.text||"Untitled segment")+'</span><i class="subtitle-resize right" data-edge="end"></i></button>').join(""); track.querySelectorAll("[data-timeline-segment]").forEach(block=>{block.addEventListener("click",event=>{if(event.target.closest(".subtitle-resize"))return;state.subtitle.selectedId=block.dataset.timelineSegment;const segment=state.subtitle.captions.segments.find(item=>item.id===state.subtitle.selectedId);if(segment){video.currentTime=segment.start;renderSubtitleSegments();}});block.addEventListener("pointerdown",event=>{if(event.button!==0)return;const segment=state.subtitle.captions.segments.find(item=>item.id===block.dataset.timelineSegment);if(!segment)return;const edge=event.target.closest(".subtitle-resize")?.dataset.edge||"move",origin=subtitleTimelineTime(event,track),start=segment.start,end=segment.end;block.setPointerCapture(event.pointerId);const move=moveEvent=>{const delta=subtitleTimelineTime(moveEvent,track)-origin,durationNow=Number(state.subtitle.asset.duration||1),length=end-start;if(edge==="start")segment.start=Math.max(0,Math.min(start+delta,end-.05));else if(edge==="end")segment.end=Math.min(durationNow,Math.max(end+delta,start+.05));else{const next=Math.max(0,Math.min(durationNow-length,start+delta));segment.start=next;segment.end=next+length;}block.style.left=(segment.start/durationNow*100)+"%";block.style.width=Math.max(.6,(segment.end-segment.start)/durationNow*100)+"%";state.subtitle.dirty=true;text("#subtitle-save-status","Unsaved timing changes");updateSubtitleOverlay();};const up=()=>{block.releasePointerCapture(event.pointerId);block.removeEventListener("pointermove",move);block.removeEventListener("pointerup",up);};block.addEventListener("pointermove",move);block.addEventListener("pointerup",up);});}); if(track.dataset.clickWired!=="1"){track.dataset.clickWired="1";track.addEventListener("click",event=>{if(event.target===track)video.currentTime=subtitleTimelineTime(event,track);});}}
+  function subtitleMarkDirty(message) { if(!state.subtitle)return; state.subtitle.dirty=true;text("#subtitle-save-status",message||"Unsaved changes");renderSubtitleTimeline();updateSubtitleOverlay(); }
+  function renderSubtitleSegments(){const node=$("#subtitle-segments"),segments=state.subtitle?.captions?.segments||[];if(!node)return;node.textContent="";if(!segments.length){node.textContent="No subtitle segments yet. Add one manually or generate automatic subtitles.";renderSubtitleTimeline();return;}segments.forEach(segment=>{const card=document.createElement("article");card.className="subtitle-segment-card"+(state.subtitle.selectedId===segment.id?" selected":"");card.dataset.segmentId=segment.id;const row=document.createElement("div");row.className="subtitle-segment-times";const start=document.createElement("input"),end=document.createElement("input"),textArea=document.createElement("textarea"),seek=document.createElement("button"),del=document.createElement("button");[start,end].forEach(input=>{input.className="text-input";input.type="number";input.step=".01";input.min="0";});start.value=segment.start;end.value=segment.end;textArea.className="text-input";textArea.rows=2;textArea.value=segment.text;seek.className="text-button";seek.type="button";seek.textContent="Seek";del.className="text-button danger";del.type="button";del.textContent="Delete";row.append(start,end,seek,del);card.append(row,textArea);card.addEventListener("click",()=>{state.subtitle.selectedId=segment.id;renderSubtitleSegments();});seek.addEventListener("click",event=>{event.stopPropagation();$("#subtitle-preview").currentTime=Number(segment.start)||0;});del.addEventListener("click",event=>{event.stopPropagation();state.subtitle.captions.segments=segments.filter(item=>item.id!==segment.id);state.subtitle.selectedId=null;renderSubtitleSegments();subtitleMarkDirty("Unsaved changes");});[start,end,textArea].forEach(input=>input.addEventListener("input",()=>{segment.start=Number(start.value);segment.end=Number(end.value);segment.text=textArea.value;subtitleMarkDirty("Unsaved changes");}));node.append(card);});renderSubtitleTimeline();}
+  function enhanceSubtitleStudio() { const panel=$(".subtitle-workspace-panel");if(!panel||$("#subtitle-timeline"))return;const tabs=document.createElement("div");tabs.className="subtitle-inspector-tabs";tabs.innerHTML='<button type="button" class="active" data-subtitle-tab="captions">Captions</button><button type="button" data-subtitle-tab="style">Style</button><button type="button" data-subtitle-tab="position">Position</button>';const style=document.createElement("section");style.className="subtitle-tab-panel hidden";style.dataset.subtitlePanel="style";style.innerHTML='<h4>Style</h4><div class="subtitle-style-grid"><label>Font<select id="subtitle-font" class="text-input"><option>Arial</option><option>Segoe UI</option><option>Noto Sans</option></select></label><label>Size<input id="subtitle-font-size" class="text-input" type="number" min="8" max="96" value="42"></label><label>Text color<input id="subtitle-text-color" type="color" value="#ffffff"></label><label>Outline color<input id="subtitle-outline-color" type="color" value="#000000"></label><label>Outline<input id="subtitle-outline" class="text-input" type="number" min="0" max="8" value="3"></label><label>Shadow<input id="subtitle-shadow" class="text-input" type="number" min="0" max="8" value="1"></label></div><div class="subtitle-preset-row"><button type="button" data-preset="classic">Classic</button><button type="button" data-preset="bold">Bold</button><button type="button" data-preset="minimal">Minimal</button><button type="button" data-preset="cinematic">Cinematic</button><button type="button" data-preset="reset">Reset</button></div>';const position=document.createElement("section");position.className="subtitle-tab-panel hidden";position.dataset.subtitlePanel="position";position.innerHTML='<h4>Position</h4><div class="subtitle-position-row"><button type="button" data-align="7">Top</button><button type="button" data-align="5">Middle</button><button type="button" data-align="2" class="active">Bottom</button></div><label>Vertical margin<input id="subtitle-margin" class="text-input" type="number" min="0" max="300" value="70"></label><p class="helper">Position follows the displayed video safe area.</p>';const timeline=document.createElement("section");timeline.id="subtitle-timeline";timeline.className="subtitle-timeline";timeline.innerHTML='<div class="subtitle-timeline-toolbar"><strong>Timeline</strong><button type="button" id="subtitle-fit">Fit</button><label>Zoom <input id="subtitle-zoom" type="range" min="1" max="4" step=".25" value="1"></label><span id="subtitle-timeline-time">00:00 / 00:00</span></div><div class="subtitle-timeline-scroll"><div class="subtitle-timeline-canvas"><div id="subtitle-ruler" class="subtitle-ruler"></div><div class="subtitle-video-track">VIDEO</div><div id="subtitle-track" class="subtitle-track"></div></div></div>';panel.insertBefore(tabs,panel.firstChild);panel.append(style,position);$("#view-subtitle-studio .studio-shell").append(timeline);tabs.querySelectorAll("[data-subtitle-tab]").forEach(button=>button.addEventListener("click",()=>{tabs.querySelectorAll("button").forEach(item=>item.classList.toggle("active",item===button));panel.querySelectorAll("[data-subtitle-panel]").forEach(item=>item.classList.toggle("hidden",item.dataset.subtitlePanel!==button.dataset.subtitleTab));}));panel.querySelectorAll("input,select").forEach(input=>input.addEventListener("input",()=>{if(!state.subtitle)return;const old=state.subtitle.captions.style||{};state.subtitle.captions.style={...old,font_name:$("#subtitle-font").value,font_size:Number($("#subtitle-font-size").value),primary_color:$("#subtitle-text-color").value,outline_color:$("#subtitle-outline-color").value,outline:Number($("#subtitle-outline").value),shadow:Number($("#subtitle-shadow").value),margin_v:Number($("#subtitle-margin").value)};subtitleMarkDirty("Unsaved style changes");}));panel.querySelectorAll("[data-preset]").forEach(button=>button.addEventListener("click",()=>{const presets={classic:{font_size:42,bold:true,outline:3,shadow:1,margin_v:70},bold:{font_size:48,bold:true,outline:4,shadow:2,margin_v:80},minimal:{font_size:38,bold:false,outline:1,shadow:0,margin_v:60},cinematic:{font_size:44,bold:false,outline:2,shadow:3,margin_v:110},reset:{font_size:42,bold:true,outline:3,shadow:1,margin_v:70}};state.subtitle.captions.style={...(state.subtitle.captions.style||{}),...presets[button.dataset.preset]};subtitleMarkDirty("Unsaved style changes");}));panel.querySelectorAll("[data-align]").forEach(button=>button.addEventListener("click",()=>{state.subtitle.captions.style={...(state.subtitle.captions.style||{}),alignment:Number(button.dataset.align)};subtitleMarkDirty("Unsaved position changes");}));$("#subtitle-zoom").addEventListener("input",event=>{state.subtitle.zoom=Number(event.target.value);renderSubtitleTimeline();});$("#subtitle-fit").addEventListener("click",()=>{$("#subtitle-zoom").value=1;state.subtitle.zoom=1;renderSubtitleTimeline();});renderSubtitleTimeline();}
   function renderStudioShell(name) {
     const shell = document.querySelector(`#view-${name} .studio-shell`); if (!shell) return;
     const implemented = name === "subtitle-studio";
     if (!implemented) { shell.innerHTML = `<div class="studio-panel"><aside class="studio-media-panel"><span class="eyebrow">STUDIO STATUS</span><h3>Not implemented yet</h3><p>This route is prepared for a future studio. No functional controls are exposed.</p></aside></div>`; return; }
     shell.innerHTML = '<div class="subtitle-studio-grid"><aside class="subtitle-media-panel"><div class="studio-panel-heading"><span class="eyebrow">MEDIA</span><h3>Available clips</h3></div><label class="studio-search"><span class="sr-only">Search media</span><input id="subtitle-media-search" class="text-input" type="search" placeholder="Search clips"></label><div id="subtitle-project-list" class="subtitle-project-list"></div></aside><section class="subtitle-preview-panel"><div class="subtitle-preview-stage"><video id="subtitle-preview" preload="metadata" playsinline></video><div id="subtitle-overlay" class="subtitle-overlay"></div><div id="subtitle-preview-state" class="subtitle-preview-state">Select a clip to preview.</div></div><div class="subtitle-preview-controls"><button id="subtitle-play" class="inspector-secondary" type="button">Play</button><button id="subtitle-replay" class="inspector-secondary" type="button">Replay</button><span id="subtitle-time">00:00 / 00:00</span><input id="subtitle-seek" type="range" min="0" max="1" step=".01" value="0" aria-label="Seek preview"></div></section><aside class="subtitle-workspace-panel"><span class="eyebrow violet">SUBTITLE WORKSPACE</span><h3 id="subtitle-selected-name">No clip selected</h3><div id="subtitle-readiness" class="subtitle-readiness">Checking subtitle readiness…</div><div id="subtitle-caption-status" class="subtitle-caption-status">Select an asset to inspect captions.</div><div class="subtitle-actions"><select id="subtitle-language" class="text-input" aria-label="Subtitle language"><option value="auto">Auto Detect</option><option value="en">English</option><option value="hi">Hindi</option><option value="es">Spanish</option><option value="fr">French</option></select><button id="subtitle-generate" class="primary-button compact" type="button">Generate automatic subtitles</button><button id="subtitle-add" class="inspector-secondary" type="button">Add manual subtitle</button><button id="subtitle-clear" class="inspector-secondary danger" type="button">Clear all</button></div><div id="subtitle-segments" class="subtitle-segments"></div><div id="subtitle-save-status" class="subtitle-save-status">No unsaved changes</div><button id="subtitle-save" class="primary-button compact" type="button">Save changes</button></aside></div>';
-    renderSubtitleInventory(); wireSubtitlePreview(); loadSubtitleReadiness();
+    renderSubtitleInventory(); wireSubtitlePreview(); loadSubtitleReadiness(); enhanceSubtitleStudio();
   }
 
   function renderSubtitleInventory() { const list=$("#subtitle-project-list"); if(!list)return; const query=( $("#subtitle-media-search")?.value || "").toLowerCase(); const projects=state.mediaInventory.map((p)=>({...p,assets:p.assets.filter((a)=>!query||`${a.display_name} ${a.filename}`.toLowerCase().includes(query))})).filter((p)=>p.assets.length); list.innerHTML=projects.length?projects.map((p)=>`<section class="subtitle-project"><h4>${escape(p.display_name)}<small>${p.assets.length} clip${p.assets.length===1?"":"s"}</small></h4>${p.assets.map((a)=>`<button type="button" class="subtitle-asset${a.asset_id===state.selectedAssetId?" selected":""}" data-subtitle-asset="${escape(a.asset_id)}" data-subtitle-project="${escape(p.project_id)}"><span class="subtitle-thumb">${a.thumbnail_url?`<img src="${escape(a.thumbnail_url)}" alt="">`:"▣"}</span><span><strong>${escape(a.display_name)}</strong><small>${escape(a.asset_kind)} · ${formatTime(a.duration)}</small></span></button>`).join("")}</section>`).join(""): '<div class="studio-empty">No available media found.</div>'; $$('[data-subtitle-asset]').forEach((b)=>b.addEventListener("click",()=>selectSubtitleAsset(b.dataset.subtitleProject,b.dataset.subtitleAsset))); $("#subtitle-media-search")?.addEventListener("input",renderSubtitleInventory); }
@@ -440,6 +445,115 @@
     if (note) grid.after(note);
   }
 
+  async function saveSubtitleState(){if(!state.subtitle||!state.subtitle.dirty)return;const button=$("#subtitle-save");button.disabled=true;text("#subtitle-save-status","Saving...");try{const url="/api/studios/projects/"+encodeURIComponent(state.selectedProjectId)+"/assets/"+encodeURIComponent(state.selectedAssetId)+"/subtitles";const data=await api(url,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({revision:state.subtitle.revision,segments:state.subtitle.captions.segments,style:state.subtitle.captions.style||{},coordinate_space:"asset-relative"})});state.subtitle.revision=data.revision;state.subtitle.captions=data.captions;state.subtitle.dirty=false;text("#subtitle-save-status","Saved");renderSubtitleSegments();}catch(error){text("#subtitle-save-status","Save failed: "+error.message);}finally{button.disabled=false;}}
+  // The legacy declarations above are retained for compatibility with older markup. These
+  // idempotent implementations are installed once during startup so current studio markup
+  // uses the repaired lifecycle without rebuilding focused controls on every keystroke.
+  function repairedTimelineTime(event) {
+    const scroll = $(".subtitle-timeline-scroll");
+    const canvas = $(".subtitle-timeline-canvas");
+    const video = $("#subtitle-preview");
+    const duration = Number(video?.duration || state.subtitle?.asset?.duration || 0);
+    if (!scroll || !canvas || !Number.isFinite(duration) || duration <= 0) return 0;
+    const rect = canvas.getBoundingClientRect();
+    const x = Math.max(0, Math.min(canvas.scrollWidth, event.clientX - rect.left + scroll.scrollLeft));
+    return Math.max(0, Math.min(duration, x / Math.max(1, canvas.scrollWidth) * duration));
+  }
+
+  function repairedRenderSegments() {
+    const node = $("#subtitle-segments");
+    const segments = state.subtitle?.captions?.segments || [];
+    if (!node) return;
+    const active = document.activeElement;
+    const activeId = active?.closest?.("[data-segment-id]")?.dataset.segmentId;
+    const cursor = active?.selectionStart;
+    node.querySelectorAll("[data-segment-id]").forEach((card) => {
+      const segment = segments.find((item) => item.id === card.dataset.segmentId);
+      if (!segment) card.remove();
+    });
+    if (!segments.length) {
+      node.textContent = "No subtitle segments yet. Add one manually or generate automatic subtitles.";
+      renderSubtitleTimeline();
+      return;
+    }
+    segments.forEach((segment) => {
+      let card = node.querySelector(`[data-segment-id="${CSS.escape(segment.id)}"]`);
+      if (!card) {
+        card = document.createElement("article");
+        card.className = "subtitle-segment-card";
+        card.dataset.segmentId = segment.id;
+        card.innerHTML = '<div class="subtitle-segment-times"><input class="text-input segment-start" type="number" min="0" step=".01" aria-label="Start time"><input class="text-input segment-end" type="number" min="0" step=".01" aria-label="End time"><button class="text-button segment-seek" type="button">Seek</button><button class="text-button danger segment-delete" type="button">Delete</button></div><textarea class="text-input segment-text" rows="2" aria-label="Subtitle text"></textarea>';
+        card.addEventListener("click", () => { state.subtitle.selectedId = segment.id; repairedRenderSegments(); });
+        card.querySelector(".segment-seek").addEventListener("click", (event) => { event.stopPropagation(); $("#subtitle-preview").currentTime = segment.start; });
+        card.querySelector(".segment-delete").addEventListener("click", (event) => { event.stopPropagation(); state.subtitle.captions.segments = state.subtitle.captions.segments.filter((item) => item.id !== segment.id); subtitleMarkDirty("Unsaved changes"); });
+        card.querySelector(".segment-text").addEventListener("input", (event) => { segment.text = event.target.value; subtitleMarkDirty("Unsaved changes"); });
+        card.querySelector(".segment-start").addEventListener("change", (event) => { segment.start = Number(event.target.value); subtitleMarkDirty("Unsaved timing changes"); });
+        card.querySelector(".segment-end").addEventListener("change", (event) => { segment.end = Number(event.target.value); subtitleMarkDirty("Unsaved timing changes"); });
+        node.append(card);
+      }
+      card.classList.toggle("selected", state.subtitle.selectedId === segment.id);
+      const start = card.querySelector(".segment-start");
+      const end = card.querySelector(".segment-end");
+      const textArea = card.querySelector(".segment-text");
+      if (document.activeElement !== start) start.value = segment.start;
+      if (document.activeElement !== end) end.value = segment.end;
+      if (document.activeElement !== textArea) textArea.value = segment.text || "";
+    });
+    if (activeId && node.querySelector(`[data-segment-id="${CSS.escape(activeId)}"]`)?.contains(active) && cursor != null) active.setSelectionRange(cursor, cursor);
+    renderSubtitleTimeline();
+  }
+
+  function repairedSaveSubtitleState() {
+    if (!state.subtitle?.dirty) return;
+    const identity = { project: state.selectedProjectId, asset: state.selectedAssetId, revision: state.subtitle.revision, request: `${Date.now()}-${Math.random()}` };
+    const button = $("#subtitle-save");
+    if (button) button.disabled = true;
+    text("#subtitle-save-status", "Saving…");
+    const payload = JSON.parse(JSON.stringify({ revision: identity.revision, segments: state.subtitle.captions.segments, style: state.subtitle.captions.style || {}, coordinate_space: "asset-relative" }));
+    api(`/api/studios/projects/${encodeURIComponent(identity.project)}/assets/${encodeURIComponent(identity.asset)}/subtitles`, { method:"PATCH", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload) })
+      .then((data) => {
+        if (state.selectedProjectId !== identity.project || state.selectedAssetId !== identity.asset || state.subtitle?.revision !== identity.revision) return;
+        state.subtitle.revision = data.revision;
+        state.subtitle.captions = data.captions;
+        state.subtitle.dirty = false;
+        text("#subtitle-save-status", "Saved");
+        repairedRenderSegments();
+      })
+      .catch((error) => text("#subtitle-save-status", `Save failed: ${error.message}`))
+      .finally(() => { if (button) button.disabled = false; });
+  }
+
+  function repairedRenderTimeline() {
+    const canvas = $(".subtitle-timeline-canvas");
+    const track = $("#subtitle-track");
+    const ruler = $("#subtitle-ruler");
+    const video = $("#subtitle-preview");
+    const duration = Number(video?.duration || state.subtitle?.asset?.duration || 0);
+    if (!canvas || !track || !ruler || !state.subtitle || !Number.isFinite(duration) || duration <= 0) return;
+    const zoom = Math.max(1, Number(state.subtitle.zoom) || 1);
+    const width = Math.max(720, Math.round(Math.max(720, $(".subtitle-timeline-scroll")?.clientWidth || 720) * zoom));
+    canvas.style.width = `${width}px`;
+    const step = duration > 120 ? 30 : duration > 30 ? 10 : 5;
+    ruler.innerHTML = "";
+    for (let time = 0; time <= duration + 0.001; time += step) {
+      const mark = document.createElement("span");
+      mark.className = "subtitle-ruler-mark";
+      mark.style.left = `${time / duration * 100}%`;
+      mark.textContent = formatTime(time);
+      ruler.append(mark);
+    }
+    track.querySelectorAll("[data-timeline-segment]").forEach((block) => {
+      const segment = state.subtitle.captions.segments.find((item) => item.id === block.dataset.timelineSegment);
+      if (!segment) return;
+      block.style.left = `${segment.start / duration * 100}%`;
+      block.style.width = `${Math.max(0.6, (segment.end - segment.start) / duration * 100)}%`;
+      block.classList.toggle("selected", state.subtitle.selectedId === segment.id);
+    });
+    const playhead = $("#subtitle-playhead") || (() => { const node = document.createElement("div"); node.id = "subtitle-playhead"; canvas.append(node); return node; })();
+    playhead.style.left = `${Math.max(0, Math.min(duration, Number(video.currentTime) || 0)) / duration * 100}%`;
+    text("#subtitle-timeline-time", `${formatTime(video.currentTime)} / ${formatTime(duration)}`);
+  }
+
   function init() {
     if (!verifyMarkup()) return;
     $$(".nav-item").forEach((button) => button.addEventListener("click", () => showView(button.dataset.section)));
@@ -451,6 +565,9 @@
     const exportEditsButton = $("#export-edits"); if (exportEditsButton) exportEditsButton.addEventListener("click", exportEdits);
     const fileInput = $("#file-input"); if (fileInput) fileInput.addEventListener("change", (event) => { if (event.target.files[0]) text("#file-label", event.target.files[0].name); });
     // Legacy startup contract: ensureFramingControl(); ensureLayoutControl(); ensureTrashView(); showView("dashboard"); loadWorkspace();
+    renderSubtitleSegments = repairedRenderSegments;
+    renderSubtitleTimeline = repairedRenderTimeline;
+    saveSubtitleState = repairedSaveSubtitleState;
     ensureFramingControl(); ensureLayoutControl(); ensureTrashView(); showView((location.hash || "#dashboard").slice(1) || "dashboard"); loadWorkspace(); ensureProjectNameControl();
   }
   init();
