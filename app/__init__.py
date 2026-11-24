@@ -41,6 +41,15 @@ HEALTH_CONTRACT = "phase8.2-project-trash-1"
 APP_INSTANCE_ID = hashlib.sha256(str(ROOT.resolve()).lower().encode("utf-8")).hexdigest()[:16]
 VIDEO_EXTENSIONS = {".avi", ".m4v", ".mkv", ".mov", ".mp4", ".webm"}
 
+def frontend_build_fingerprint():
+    digest = hashlib.sha256()
+    for relative in ("web/templates/index.html", "web/static/js/app.js", "web/static/css/styles.css", "web/static/css/reframe.css", "web/static/css/studios.css", "web/static/css/subtitle-studio.css", "web/static/css/subtitle-editing.css"):
+        path = ROOT / relative
+        digest.update(relative.encode("utf-8")); digest.update(path.read_bytes() if path.is_file() else b"missing")
+    return digest.hexdigest()[:16]
+
+FRONTEND_BUILD = frontend_build_fingerprint()
+
 
 def utc_now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -407,18 +416,19 @@ def create_app(test_config=None):
 
     @app.get("/")
     def index():
-        return render_template("index.html", app_version=APP_VERSION)
+        response = render_template("index.html", app_version=APP_VERSION, frontend_build=FRONTEND_BUILD)
+        return response, 200, {"Cache-Control": "no-store, max-age=0"}
 
     @app.get("/api/health")
     def health():
         usage = shutil.disk_usage(app.config["INPUT_DIR"])
         port = request.environ.get("SERVER_PORT") or request.host.rsplit(":", 1)[-1]
-        return jsonify({"ok": True, "version": APP_VERSION, "health_contract": HEALTH_CONTRACT, "instance_id": APP_INSTANCE_ID, "port": str(port), "free_bytes": usage.free, "upload_limit_bytes": app.config["MAX_CONTENT_LENGTH"]})
+        return jsonify({"ok": True, "version": APP_VERSION, "frontend_build": FRONTEND_BUILD, "health_contract": HEALTH_CONTRACT, "instance_id": APP_INSTANCE_ID, "port": str(port), "free_bytes": usage.free, "upload_limit_bytes": app.config["MAX_CONTENT_LENGTH"]})
 
     @app.get("/api/settings")
     def settings():
         status = transcription_readiness()
-        return jsonify({"version": APP_VERSION, "ffmpeg": status["ffmpeg"], "ffprobe": status["ffprobe"], "whisper_cpp": status["runtime_validated"], "transcription": status, "port": os.environ.get("CLIPPING_STUDIO_PORT", request.host.rsplit(":", 1)[-1])})
+        return jsonify({"version": APP_VERSION, "frontend_build": FRONTEND_BUILD, "ffmpeg": status["ffmpeg"], "ffprobe": status["ffprobe"], "whisper_cpp": status["runtime_validated"], "transcription": status, "port": os.environ.get("CLIPPING_STUDIO_PORT", request.host.rsplit(":", 1)[-1])})
 
     @app.get("/api/transcription/readiness")
     def transcription_status():

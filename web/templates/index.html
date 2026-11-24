@@ -1,15 +1,15 @@
 <!doctype html>
-<html lang="en" data-ui-version="{{ app_version }}">
+<html lang="en" data-ui-version="{{ app_version }}" data-frontend-build="{{ frontend_build }}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="clipping-studio-version" content="{{ app_version }}">
   <title>Clipping Studio</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css', v=app_version ~ '-9.1.3b') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/reframe.css', v=app_version ~ '-9.1.3b') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/studios.css', v=app_version ~ '-9.1.3b') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/subtitle-studio.css', v=app_version ~ '-9.1.3b') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/subtitle-editing.css', v=app_version ~ '-9.1.3b') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css', v=app_version ~ '-' ~ frontend_build) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/reframe.css', v=app_version ~ '-' ~ frontend_build) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/studios.css', v=app_version ~ '-' ~ frontend_build) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/subtitle-studio.css', v=app_version ~ '-' ~ frontend_build) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/subtitle-editing.css', v=app_version ~ '-' ~ frontend_build) }}">
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -63,6 +63,6 @@
       <section class="view studio-view" id="view-export-studio"><div class="section-heading"><div><h2>Export Studio</h2><p>Review settings before explicitly rendering output.</p></div><span class="status-chip">Planned studio</span></div><div class="studio-shell" data-studio-shell="export"></div></section>
     </main>
   </div>
-  <script src="{{ url_for('static', filename='js/app.js', v=app_version ~ '-9.1.3b') }}"></script>
+  <script src="{{ url_for('static', filename='js/app.js', v=app_version ~ '-' ~ frontend_build) }}"></script>
 </body>
 </html>

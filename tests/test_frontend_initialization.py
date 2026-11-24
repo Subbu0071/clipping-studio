@@ -16,11 +16,13 @@ class FrontendInitializationTests(unittest.TestCase):
     def test_modular_navigation_and_cache_key_are_present(self):
         for section in ("subtitle-studio", "trim-studio", "layout-studio", "audio-studio", "visual-studio", "export-studio"):
             self.assertIn(f'data-section="{section}"', self.template)
-        self.assertIn("9.1.3b", self.template)
+        self.assertIn("frontend_build", self.template)
 
     def test_legacy_dynamic_workspace_is_guarded_by_creation(self):
         self.assertIn('if ($("#editor-workspace")) return;', self.script)
         self.assertIn('if (!gallery) return;', self.script)
+        self.assertIn('id="editor-start-handle"', self.script)
+        self.assertIn('id="editor-end-handle"', self.script)
 
 
 if __name__ == "__main__": unittest.main()
