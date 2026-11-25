@@ -19,7 +19,7 @@ def source_identity(job, clip):
 def initialize(job, clip):
     identity = source_identity(job, clip); start = _number(clip.get("start", 0), "start", 0); duration = _number(clip.get("duration", 0), "duration", 0)
     state = copy.deepcopy(job.get("editing_state") or {}); state.setdefault("schema_version", SCHEMA_VERSION); state.setdefault("project_id", identity["project_id"]); state.setdefault("clip_states", {})
-    state["clip_states"].setdefault(identity["clip_id"], {**identity, "original_source_relative": {"start": start, "end": round(start + duration, 3)}, "trim_coordinate_space": "asset-relative", "trim": {"start": 0, "end": duration}, "captions": {"segments": copy.deepcopy(clip.get("caption_segments") or []), "style": copy.deepcopy(clip.get("caption_style") or {})}, "layout": {}, "audio": {}, "visual": {}, "export_history": [], "revision": 0})
+    state["clip_states"].setdefault(identity["clip_id"], {**identity, "original_source_relative": {"start": start, "end": round(start + duration, 3)}, "trim_coordinate_space": "asset-relative", "trim": {"start": 0, "end": duration}, "captions": {"segments": copy.deepcopy(clip.get("caption_segments") or []), "style": copy.deepcopy(clip.get("caption_style") or {})}, "layout": {}, "audio": {}, "visual": {}, "rights": {"status": "Unverified", "commercial_use": False, "modification": False, "attribution_required": False}, "publishing": {}, "export_history": [], "revision": 0})
     state.setdefault("updated_at", utc_now()); return state
 
 def update_clip(state, clip_id, changes, duration):
@@ -31,7 +31,7 @@ def update_clip(state, clip_id, changes, duration):
         start = _number(trim.get("start"), "trim.start", 0); end = _number(trim.get("end"), "trim.end", 0)
         if end <= start or end > _number(duration, "duration", 0) + .001: raise ValueError("Trim boundaries must be ordered and within the original clip")
         entry["trim"] = {"start": start, "end": end}
-    for key in ("captions", "layout", "audio", "visual"):
+    for key in ("captions", "layout", "audio", "visual", "rights", "publishing"):
         if key in changes:
             if not isinstance(changes[key], dict): raise ValueError(f"{key} must be an object")
             value = copy.deepcopy(changes[key])

@@ -37,6 +37,7 @@ from core.layout_settings import validate_layout_settings
 from services.layout_render import render_layout
 from core.visual_settings import validate_visual_settings
 from services.visual_render import render_visual
+from services.export_render import render_combined
 from services.audio_render import render_audio, render_multitrack, validate_audio_settings
 
 
@@ -623,6 +624,25 @@ def create_app(test_config=None):
             return jsonify({"asset": asset.to_dict(), "revision": entry.get("revision", 0), "visual": validate_visual_settings(entry.get("visual"))})
         except (ClipError, ValueError, TypeError) as exc: return jsonify({"error": str(exc)}), 400
 
+    @app.get("/api/studios/projects/<project_id>/assets/<asset_id>/rights")
+    def get_rights_state(project_id, asset_id):
+        try:
+            asset=subtitle_asset(project_id,asset_id); _,clip,state=subtitle_state(project_id,asset); entry=state["clip_states"][asset.clip_id]; return jsonify({"revision":entry.get("revision",0),"rights":entry.get("rights") or {"status":"Unverified"}})
+        except (ClipError,ValueError,TypeError) as exc: return jsonify({"error":str(exc)}),400
+
+    @app.patch("/api/studios/projects/<project_id>/assets/<asset_id>/rights")
+    def save_rights_state(project_id, asset_id):
+        try:
+            asset=subtitle_asset(project_id,asset_id); payload=request.get_json(silent=True) or {}
+            with app.subtitle_jobs_lock:
+                _,clip,state=subtitle_state(project_id,asset); entry=state["clip_states"][asset.clip_id]
+                if int(payload.get("revision",-1))!=int(entry.get("revision",0)): return jsonify({"error":"Rights revision conflict","revision":entry.get("revision",0)}),409
+                rights=payload.get("rights") or {}; status=str(rights.get("status","Unverified")); allowed={"Unverified","User-owned","Permission documented","License documented","Restricted","Review required"}
+                if status not in allowed: raise ValueError("Unsupported rights status")
+                saved=update_editing_clip(state,asset.clip_id,{"rights":{**rights,"status":status}},clip.get("duration",0)); app.job_manager._update(project_id,editing_state=saved); result=saved["clip_states"][asset.clip_id]
+            return jsonify({"status":"saved","revision":result["revision"],"rights":result["rights"]})
+        except (ClipError,ValueError,TypeError) as exc: return jsonify({"error":str(exc)}),400
+
     @app.patch("/api/studios/projects/<project_id>/assets/<asset_id>/visual")
     def save_visual_state(project_id, asset_id):
         try:
@@ -650,6 +670,7 @@ def create_app(test_config=None):
 
     @app.post("/api/studios/projects/<project_id>/assets/<asset_id>/export")
     def export_studio_asset(project_id, asset_id):
+        return combined_export(project_id, asset_id)
         try:
             asset = subtitle_asset(project_id, asset_id); snapshot, clip, state = subtitle_state(project_id, asset); payload = request.get_json(silent=True) or {}; entry = state["clip_states"][asset.clip_id]
             media_root = project_media_root(app, snapshot); relative = asset.media_relative_path.split("/", 1)[1] if asset.media_relative_path.startswith(("project/", "job/")) else asset.media_relative_path; source = safe_child(media_root, relative)
@@ -676,6 +697,22 @@ def create_app(test_config=None):
         except (ClipError,OSError,ValueError,TypeError) as exc: return jsonify({"error":str(exc)}),400
         finally:
             if 'temporary' in locals() and temporary: Path(temporary).unlink(missing_ok=True)
+
+    @app.post("/api/studios/projects/<project_id>/assets/<asset_id>/combined-export")
+    def combined_export(project_id, asset_id):
+        try:
+            asset=subtitle_asset(project_id,asset_id); snapshot,clip,state=subtitle_state(project_id,asset); payload=request.get_json(silent=True) or {}; entry=state["clip_states"][asset.clip_id]
+            media_root=project_media_root(app,snapshot); relative=asset.media_relative_path.split("/",1)[1] if asset.media_relative_path.startswith(("project/","job/")) else asset.media_relative_path; source=safe_child(media_root,relative)
+            if not source.is_file(): raise ClipError("Selected media is no longer available")
+            include={key:bool(payload.get("include_"+key, True)) for key in ("trim","layout","visual","subtitles","audio")}; root=safe_child(media_root,"exports"); root.mkdir(parents=True,exist_ok=True); name=secure_filename(str(payload.get("filename") or f"{Path(asset.filename).stem}-export.mp4")); name=name if name.lower().endswith(".mp4") else name+".mp4"; stem=Path(name).stem; version=2
+            while (root/name).exists(): name=f"{stem}_v{version:02d}.mp4"; version+=1
+            physical=source; probe=probe_media(source); video=next(stream for stream in probe["streams"] if stream.get("codec_type")=="video"); duration=float((probe.get("format") or {}).get("duration") or clip.get("duration") or 0)
+            audio_assets=[]
+            for item in snapshot.get("audio_assets") or []:
+                path=safe_child(media_root,Path("audio")/str(item.get("stored_filename")))
+                if path.is_file(): audio_assets.append({**item,"path":str(path)})
+            visual_state={"trim":entry.get("trim"),"layout":entry.get("layout"),"visual":entry.get("visual"),"captions":entry.get("captions"),"audio":entry.get("audio")}; rendered,manifest=render_combined(physical,root/name,visual_state,duration,video.get("width"),video.get("height"),audio_assets,include); meta=metadata_summary(rendered); media_path=f"project/exports/{name}" if snapshot.get("project_output_dir") else f"exports/{name}"; record={**clip,**meta,"filename":name,"title":f"{clip.get('title') or Path(asset.filename).stem} · Final Export","source_filename":asset.filename,"source_asset_id":asset.asset_id,"media_url":f"/media/{project_id}/{media_path}","clip_id":uuid.uuid4().hex,"asset_revision":"combined"+uuid.uuid4().hex[:10],"trash_item_id":app.trash_storage._item_id(project_id,name)}; histories=list(snapshot.get("export_records") or []); histories.append({"kind":"combined-export","created_at":utc_now(),"source_asset_id":asset.asset_id,"filename":name,"revision":entry.get("revision",0),"manifest":manifest}); app.job_manager._update(project_id,edited_clips=list(snapshot.get("edited_clips") or [])+[record],export_records=histories); return jsonify({"status":"completed","asset":record,"manifest":manifest,"revision":entry.get("revision",0)})
+        except (ClipError,OSError,ValueError,TypeError) as exc: return jsonify({"error":str(exc)}),400
 
     @app.get("/api/studios/projects/<project_id>/assets/<asset_id>/audio")
     def get_audio_state(project_id, asset_id):
