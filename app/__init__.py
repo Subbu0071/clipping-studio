@@ -1055,7 +1055,7 @@ def create_app(test_config=None):
                 relative_path = "project/edited/edited/" + relative_path.removeprefix("project/edited/")
         if snapshot and any(clip.get("trashed") and clip.get("filename") == Path(relative_path).name for clip in snapshot.get("clips", [])):
             return jsonify({"error": "Media is in Trash"}), 404
-        if not file_path.is_file() or file_path.suffix.lower() not in {".mp4", ".jpg", ".srt", ".ass", ".vtt"}:
+        if not file_path.is_file() or file_path.suffix.lower() not in {".mp4", ".jpg", ".srt", ".ass", ".vtt", ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"}:
             return jsonify({"error": "Media not found"}), 404
         return send_from_directory(job_dir, relative_path.removeprefix("project/") if relative_path.startswith("project/") else relative_path, as_attachment=False)
 
