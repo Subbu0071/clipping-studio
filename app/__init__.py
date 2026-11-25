@@ -630,6 +630,40 @@ def create_app(test_config=None):
             asset=subtitle_asset(project_id,asset_id); _,clip,state=subtitle_state(project_id,asset); entry=state["clip_states"][asset.clip_id]; return jsonify({"revision":entry.get("revision",0),"rights":entry.get("rights") or {"status":"Unverified"}})
         except (ClipError,ValueError,TypeError) as exc: return jsonify({"error":str(exc)}),400
 
+    @app.get("/api/studios/projects/<project_id>/assets/<asset_id>/publishing")
+    def get_publishing_state(project_id, asset_id):
+        try:
+            asset=subtitle_asset(project_id,asset_id); _,_,state=subtitle_state(project_id,asset); entry=state["clip_states"][asset.clip_id]
+            return jsonify({"revision":entry.get("revision",0),"publishing":entry.get("publishing") or {}})
+        except (ClipError,ValueError,TypeError) as exc: return jsonify({"error":str(exc)}),400
+
+    @app.patch("/api/studios/projects/<project_id>/assets/<asset_id>/publishing")
+    def save_publishing_state(project_id, asset_id):
+        try:
+            asset=subtitle_asset(project_id,asset_id); payload=request.get_json(silent=True) or {}
+            with app.subtitle_jobs_lock:
+                _,clip,state=subtitle_state(project_id,asset); entry=state["clip_states"][asset.clip_id]
+                if int(payload.get("revision",-1))!=int(entry.get("revision",0)): return jsonify({"error":"Publishing revision conflict","revision":entry.get("revision",0)}),409
+                publishing=payload.get("publishing") or {}
+                saved=update_editing_clip(state,asset.clip_id,{"publishing":publishing},clip.get("duration",0)); app.job_manager._update(project_id,editing_state=saved); result=saved["clip_states"][asset.clip_id]
+            return jsonify({"status":"saved","revision":result["revision"],"publishing":result["publishing"]})
+        except (ClipError,ValueError,TypeError) as exc: return jsonify({"error":str(exc)}),400
+
+    @app.post("/api/studios/projects/<project_id>/watermarks/import")
+    def import_watermark(project_id):
+        snapshot=app.job_manager.snapshot(project_id)
+        if snapshot is None: return jsonify({"error":"Project not found"}),404
+        upload=request.files.get("file"); suffix=Path(upload.filename or "").suffix.lower() if upload else ""
+        if not upload or suffix not in {".png",".jpg",".jpeg"}: return jsonify({"error":"Choose a PNG or JPEG watermark"}),400
+        root=safe_child(project_media_root(app,snapshot),"watermarks"); root.mkdir(parents=True,exist_ok=True); image_id=uuid.uuid4().hex; filename=image_id+suffix; target=safe_child(root,filename); upload.save(target)
+        try:
+            probe=probe_media(target); stream=next((s for s in probe.get("streams") or [] if s.get("codec_type")=="video"),None)
+            if not stream: raise ClipError("Watermark image could not be decoded")
+            record={"image_id":image_id,"filename":upload.filename,"relative_path":f"watermarks/{filename}","media_url":f"/media/{project_id}/project/watermarks/{filename}","width":int(stream.get("width") or 0),"height":int(stream.get("height") or 0),"rights":{"status":"Unverified"}}
+            images=list(snapshot.get("watermark_assets") or []);images.append(record);app.job_manager._update(project_id,watermark_assets=images)
+            return jsonify({"status":"imported","image":record}),201
+        except Exception as exc: target.unlink(missing_ok=True); return jsonify({"error":str(exc)}),400
+
     @app.patch("/api/studios/projects/<project_id>/assets/<asset_id>/rights")
     def save_rights_state(project_id, asset_id):
         try:
@@ -662,7 +696,7 @@ def create_app(test_config=None):
             if not source.is_file(): raise ClipError("Selected media is no longer available")
             output_root = safe_child(media_root, "edited"); output_root.mkdir(parents=True, exist_ok=True); stem = Path(asset.filename).stem; version = 2
             while (output_root / f"{stem}_visual_v{version:02d}.mp4").exists(): version += 1
-            filename = f"{stem}_visual_v{version:02d}.mp4"; rendered, checked = render_visual(source, output_root / filename, settings, clip.get("duration")); meta = metadata_summary(rendered); media_path = f"project/edited/{filename}" if snapshot.get("project_output_dir") else f"edited/{filename}"
+            filename = f"{stem}_visual_v{version:02d}.mp4"; rendered, checked = render_visual(source, output_root / filename, settings, clip.get("duration"), watermark_root=media_root); meta = metadata_summary(rendered); media_path = f"project/edited/{filename}" if snapshot.get("project_output_dir") else f"edited/{filename}"
             record = {**clip, **meta, "filename": filename, "title": f"{clip.get('title') or stem} · Visual", "source_filename": asset.filename, "source_asset_id": asset.asset_id, "media_url": f"/media/{project_id}/{media_path}", "clip_id": uuid.uuid4().hex, "asset_revision": "visual" + uuid.uuid4().hex[:10], "trash_item_id": app.trash_storage._item_id(project_id, filename)}
             edited = list(snapshot.get("edited_clips") or []); edited.append(record); histories = list(snapshot.get("export_records") or []); histories.append({"kind": "visual-render", "created_at": utc_now(), "source_asset_id": asset.asset_id, "filename": filename, "settings": checked, "revision": entry.get("revision", 0)}); app.job_manager._update(project_id, edited_clips=edited, export_records=histories)
             return jsonify({"status": "completed", "asset": {"filename": filename, "media_url": record["media_url"], "duration": meta["duration"], "width": meta["width"], "height": meta["height"]}, "visual": checked})
@@ -711,7 +745,7 @@ def create_app(test_config=None):
             for item in snapshot.get("audio_assets") or []:
                 path=safe_child(media_root,Path("audio")/str(item.get("stored_filename")))
                 if path.is_file(): audio_assets.append({**item,"path":str(path)})
-            visual_state={"trim":entry.get("trim"),"layout":entry.get("layout"),"visual":entry.get("visual"),"captions":entry.get("captions"),"audio":entry.get("audio")}; rendered,manifest=render_combined(physical,root/name,visual_state,duration,video.get("width"),video.get("height"),audio_assets,include); manifest["rights"]=entry.get("rights") or {"status":"Unverified"}; manifest["publishing"]=entry.get("publishing") or {}; meta=metadata_summary(rendered); media_path=f"project/exports/{name}" if snapshot.get("project_output_dir") else f"exports/{name}"; record={**clip,**meta,"filename":name,"title":f"{clip.get('title') or Path(asset.filename).stem} · Final Export","source_filename":asset.filename,"source_asset_id":asset.asset_id,"media_url":f"/media/{project_id}/{media_path}","clip_id":uuid.uuid4().hex,"asset_revision":"combined"+uuid.uuid4().hex[:10],"trash_item_id":app.trash_storage._item_id(project_id,name)}; histories=list(snapshot.get("export_records") or []); histories.append({"kind":"combined-export","created_at":utc_now(),"source_asset_id":asset.asset_id,"filename":name,"revision":entry.get("revision",0),"manifest":manifest}); app.job_manager._update(project_id,edited_clips=list(snapshot.get("edited_clips") or [])+[record],export_records=histories); return jsonify({"status":"completed","asset":record,"manifest":manifest,"revision":entry.get("revision",0)})
+            visual_state={"trim":entry.get("trim"),"layout":entry.get("layout"),"visual":entry.get("visual"),"captions":entry.get("captions"),"audio":entry.get("audio")}; rendered,manifest=render_combined(physical,root/name,visual_state,duration,video.get("width"),video.get("height"),audio_assets,include,watermark_root=media_root); manifest["rights"]=entry.get("rights") or {"status":"Unverified"}; manifest["publishing"]=entry.get("publishing") or {}; manifest["source_components"]={"video":asset.asset_id,"audio":[item.get("audio_asset_id") for item in audio_assets]}; meta=metadata_summary(rendered); media_path=f"project/exports/{name}" if snapshot.get("project_output_dir") else f"exports/{name}"; record={**clip,**meta,"filename":name,"title":f"{clip.get('title') or Path(asset.filename).stem} · Final Export","source_filename":asset.filename,"source_asset_id":asset.asset_id,"media_url":f"/media/{project_id}/{media_path}","clip_id":uuid.uuid4().hex,"asset_revision":"combined"+uuid.uuid4().hex[:10],"trash_item_id":app.trash_storage._item_id(project_id,name)}; histories=list(snapshot.get("export_records") or []); histories.append({"kind":"combined-export","created_at":utc_now(),"source_asset_id":asset.asset_id,"filename":name,"revision":entry.get("revision",0),"manifest":manifest}); app.job_manager._update(project_id,edited_clips=list(snapshot.get("edited_clips") or [])+[record],export_records=histories); return jsonify({"status":"completed","asset":record,"manifest":manifest,"revision":entry.get("revision",0)})
         except (ClipError,OSError,ValueError,TypeError) as exc: return jsonify({"error":str(exc)}),400
 
     @app.get("/api/studios/projects/<project_id>/assets/<asset_id>/audio")
@@ -1155,7 +1189,7 @@ def create_app(test_config=None):
                 relative_path = "project/edited/edited/" + relative_path.removeprefix("project/edited/")
         if snapshot and any(clip.get("trashed") and clip.get("filename") == Path(relative_path).name for clip in snapshot.get("clips", [])):
             return jsonify({"error": "Media is in Trash"}), 404
-        if not file_path.is_file() or file_path.suffix.lower() not in {".mp4", ".jpg", ".srt", ".ass", ".vtt", ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"}:
+        if not file_path.is_file() or file_path.suffix.lower() not in {".mp4", ".jpg", ".jpeg", ".png", ".srt", ".ass", ".vtt", ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"}:
             return jsonify({"error": "Media not found"}), 404
         return send_from_directory(job_dir, relative_path.removeprefix("project/") if relative_path.startswith("project/") else relative_path, as_attachment=False)
 
