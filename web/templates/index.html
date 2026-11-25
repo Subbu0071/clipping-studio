@@ -16,7 +16,7 @@
     <aside class="sidebar">
       <a class="brand" href="#dashboard"><span class="brand-mark">CS</span><span>CLIPPING<br><b>STUDIO</b></span></a>
       <p class="sidebar-label">Workspace</p>
-      <nav class="nav" aria-label="Main navigation">
+      <nav id="legacy-nav" class="nav" aria-label="Legacy navigation">
         <button class="nav-item" data-section="subtitle-studio">▣ <span>Subtitle Studio</span></button>
         <button class="nav-item" data-section="trim-studio">✂ <span>Trim Studio</span></button>
         <button class="nav-item" data-section="layout-studio">▤ <span>Layout Studio</span></button>
@@ -28,6 +28,25 @@
         <button class="nav-item" data-section="generator">✦ <span>AI Shorts Generator</span></button>
         <button class="nav-item" data-section="editor">◈ <span>Clip Editor</span></button>
         <button class="nav-item" data-section="settings">⚙ <span>Settings</span></button>
+      </nav>
+      <nav class="nav primary-nav" aria-label="Main navigation">
+        <p class="sidebar-label">Workspace</p>
+        <button class="nav-item active" data-section="dashboard"><span aria-hidden="true">⌂</span><span>Dashboard</span></button>
+        <button class="nav-item" data-section="library"><span aria-hidden="true">▣</span><span>Media Library</span></button>
+        <p class="sidebar-label">Create</p>
+        <button class="nav-item" data-section="generator"><span aria-hidden="true">✦</span><span>AI Shorts Generator</span></button>
+        <p class="sidebar-label">Editing Studios</p>
+        <button class="nav-item" data-section="trim-studio"><span aria-hidden="true">✂</span><span>Trim Studio</span></button>
+        <button class="nav-item" data-section="layout-studio"><span aria-hidden="true">◈</span><span>Layout Studio</span></button>
+        <button class="nav-item" data-section="subtitle-studio"><span aria-hidden="true">▤</span><span>Subtitle Studio</span></button>
+        <button class="nav-item" data-section="audio-studio"><span aria-hidden="true">♫</span><span>Audio Studio</span></button>
+        <button class="nav-item" data-section="visual-studio"><span aria-hidden="true">◉</span><span>Visual Studio</span></button>
+        <p class="sidebar-label">Production</p>
+        <button class="nav-item" data-section="export-studio"><span aria-hidden="true">⇧</span><span>Export Studio</span></button>
+        <p class="sidebar-label">System</p>
+        <button class="nav-item" data-section="settings"><span aria-hidden="true">⚙</span><span>Settings</span></button>
+        <button class="nav-item" data-section="trash"><span aria-hidden="true">⌫</span><span>Trash</span></button>
+        <button class="nav-item nav-item-secondary" data-section="editor"><span aria-hidden="true">◈</span><span>Legacy Clip Editor</span></button>
       </nav>
       <div class="sidebar-footer"><span class="online-dot"></span>Local workspace <small id="sidebar-version">Checking…</small></div>
     </aside>

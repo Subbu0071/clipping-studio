@@ -71,23 +71,37 @@ def validate_audio_state(value, duration, max_tracks=4):
     value = copy.deepcopy(value or {})
     tracks = value.get("tracks") or []
     if not isinstance(tracks, list) or len(tracks) > max_tracks: raise ValueError(f"Audio supports at most {max_tracks} tracks")
-    if not tracks:
-        tracks = [
+    defaults = [
             {"track_id": uuid.uuid4().hex, "name": "Original Audio", "category": "original", "order": 0, "volume": 1, "pan": 0, "muted": False, "locked": True, "segments": []},
             {"track_id": uuid.uuid4().hex, "name": "Background Music", "category": "music", "order": 1, "volume": .25, "pan": 0, "muted": False, "locked": False, "segments": []},
             {"track_id": uuid.uuid4().hex, "name": "Voiceover", "category": "voiceover", "order": 2, "volume": 1, "pan": 0, "muted": False, "locked": False, "segments": []},
             {"track_id": uuid.uuid4().hex, "name": "Sound Effects", "category": "sfx", "order": 3, "volume": .8, "pan": 0, "muted": False, "locked": False, "segments": []},
         ]
+    if not tracks:
+        tracks = defaults
+    elif len(tracks) < 4:
+        existing_categories = {str(track.get("category") or "") for track in tracks if isinstance(track, dict)}
+        tracks = list(tracks) + [track for track in defaults if track["category"] not in existing_categories][:4-len(tracks)]
     normalized = []
     for track in tracks:
         if not isinstance(track, dict): raise ValueError("Audio tracks must be objects")
         volume = _number(track.get("volume", 1), "track.volume", 0)
         if volume > 2: raise ValueError("Track volume must be at most 2")
         segments = []
+        previous_end = -1.0
         for segment in track.get("segments") or []:
+            if not isinstance(segment, dict): raise ValueError("Audio segments must be objects")
             start = _number(segment.get("timeline_start", 0), "segment.timeline_start", 0); end = _number(segment.get("timeline_end", start), "segment.timeline_end", 0)
             source_start = _number(segment.get("source_trim_start", 0), "segment.source_trim_start", 0); source_end = _number(segment.get("source_trim_end", end - start), "segment.source_trim_end", 0)
+            if not all(math.isfinite(number) for number in (start, end, source_start, source_end)): raise ValueError("Audio segment timing must be finite")
             if end <= start or end > float(duration) + .001 or source_end <= source_start: raise ValueError("Audio segment timing is invalid")
-            segments.append({**segment, "segment_id": str(segment.get("segment_id") or uuid.uuid4().hex), "timeline_start": start, "timeline_end": end, "source_trim_start": source_start, "source_trim_end": source_end, "gain": _number(segment.get("gain", 1), "segment.gain", 0), "fade_in": _number(segment.get("fade_in", 0), "segment.fade_in", 0), "fade_out": _number(segment.get("fade_out", 0), "segment.fade_out", 0), "loop": bool(segment.get("loop", False))})
+            if start < previous_end - .001: raise ValueError("Audio segments on one track cannot overlap")
+            if str(track.get("category") or "") != "original" and not segment.get("audio_asset_id"): raise ValueError("Imported audio segments require an audio asset")
+            fade_in = _number(segment.get("fade_in", 0), "segment.fade_in", 0); fade_out = _number(segment.get("fade_out", 0), "segment.fade_out", 0)
+            if fade_in > source_end - source_start or fade_out > source_end - source_start: raise ValueError("Audio fades must fit inside the source trim")
+            previous_end = end
+            segments.append({**segment, "segment_id": str(segment.get("segment_id") or uuid.uuid4().hex), "timeline_start": start, "timeline_end": end, "source_trim_start": source_start, "source_trim_end": source_end, "gain": _number(segment.get("gain", 1), "segment.gain", 0), "fade_in": fade_in, "fade_out": fade_out, "loop": bool(segment.get("loop", False))})
         normalized.append({**track, "track_id": str(track.get("track_id") or uuid.uuid4().hex), "name": str(track.get("name") or "Audio"), "category": str(track.get("category") or "other"), "order": int(track.get("order", len(normalized))), "volume": volume, "muted": bool(track.get("muted", False)), "pan": max(-1, min(1, float(track.get("pan", 0)))), "locked": bool(track.get("locked", False)), "segments": segments})
-    return {**value, "tracks": normalized, "master_volume": min(2, max(0, float(value.get("master_volume", 1)))), "master_muted": bool(value.get("master_muted", False)), "peak_protection": bool(value.get("peak_protection", True))}
+    master = float(value.get("master_volume", 1))
+    if not math.isfinite(master): raise ValueError("Master volume must be finite")
+    return {**value, "tracks": normalized, "master_volume": min(2, max(0, master)), "master_muted": bool(value.get("master_muted", False)), "peak_protection": bool(value.get("peak_protection", True))}

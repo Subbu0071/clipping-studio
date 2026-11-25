@@ -35,7 +35,7 @@ from storage.editing_state import validate_segments, project_segments_to_trim, v
 from core.transcription import TranscriptionUnavailable, transcribe as transcribe_asset
 from core.layout_settings import validate_layout_settings
 from services.layout_render import render_layout
-from services.audio_render import render_audio, validate_audio_settings
+from services.audio_render import render_audio, render_multitrack, validate_audio_settings
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -639,13 +639,18 @@ def create_app(test_config=None):
     def render_audio_asset(project_id, asset_id):
         try:
             asset = subtitle_asset(project_id, asset_id); snapshot, clip, state = subtitle_state(project_id, asset); entry = state["clip_states"][asset.clip_id]
-            settings = validate_audio_settings(entry.get("audio"), float(clip.get("duration") or 0)); media_root = project_media_root(app, snapshot)
+            settings = validate_audio_state(entry.get("audio"), float(clip.get("duration") or 0)); media_root = project_media_root(app, snapshot)
             relative = asset.media_relative_path.split("/", 1)[1] if asset.media_relative_path.startswith(("project/", "job/")) else asset.media_relative_path
             source = safe_child(media_root, relative)
             if not source.is_file(): raise ClipError("Selected media is no longer available")
             output_root = safe_child(media_root, "edited"); output_root.mkdir(parents=True, exist_ok=True); stem = Path(asset.filename).stem; version = 2
             while (output_root / f"{stem}_audio_v{version:02d}.mp4").exists(): version += 1
-            filename = f"{stem}_audio_v{version:02d}.mp4"; rendered, checked = render_audio(source, output_root / filename, settings, float(clip.get("duration") or 0)); meta = metadata_summary(rendered)
+            filename = f"{stem}_audio_v{version:02d}.mp4"
+            audio_assets = []
+            for item in snapshot.get("audio_assets") or []:
+                audio_path = safe_child(project_media_root(app, snapshot), Path("audio") / str(item.get("stored_filename")))
+                if audio_path.is_file(): audio_assets.append({**item, "path": str(audio_path)})
+            rendered, checked = render_multitrack(source, output_root / filename, settings, float(clip.get("duration") or 0), audio_assets); meta = metadata_summary(rendered)
             media_path = f"project/edited/{filename}" if snapshot.get("project_output_dir") else f"edited/{filename}"
             record = {**clip, **meta, "filename": filename, "title": f"{clip.get('title') or stem} · Audio", "source_filename": asset.filename, "source_asset_id": asset.asset_id, "media_url": f"/media/{project_id}/{media_path}", "clip_id": uuid.uuid4().hex, "asset_revision": "audio" + uuid.uuid4().hex[:10], "trash_item_id": app.trash_storage._item_id(project_id, filename)}
             edited = list(snapshot.get("edited_clips") or []); edited.append(record); histories = list(snapshot.get("export_records") or []); histories.append({"kind": "audio-render", "created_at": utc_now(), "source_asset_id": asset.asset_id, "filename": filename, "settings": checked}); app.job_manager._update(project_id, edited_clips=edited, export_records=histories)
