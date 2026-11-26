@@ -120,6 +120,8 @@
 #view-subtitle-studio .subtitle-segments { overflow:visible; margin-top:10px; }
 .subtitle-inspector-footer { border-top:1px solid var(--line); padding-top:8px; }
 .subtitle-inspector-footer .subtitle-save-status { margin:4px 0 8px; }
+.subtitle-inspector-footer .subtitle-render-status { display:block; margin:0 0 8px; color:var(--muted); font-size:11px; line-height:1.35; }
+.subtitle-inspector-footer #subtitle-render-preview { display:block; margin:4px 0 8px; text-align:center; }
 .subtitle-inspector-footer button { width:100%; }
 #view-subtitle-studio .subtitle-preview-stage { flex:1 1 0; height:auto; min-height:0; display:block; }
 .subtitle-fitted-media { position:absolute; overflow:hidden; background:#05070b; }

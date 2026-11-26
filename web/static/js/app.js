@@ -59,7 +59,7 @@ window.AudioStudioTimeline = window.AudioStudioTimeline || { clamp(value,min,max
 
   function renderSubtitleInventory() { const list=$("#subtitle-project-list"); if(!list)return; if(state.mediaInventoryLoading&&!state.mediaInventoryLoaded){list.innerHTML='<div class="studio-empty">Loading available media…</div>';return;} if(state.mediaInventoryError&&!state.mediaInventory.length){list.innerHTML=`<div class="studio-empty">Media inventory unavailable. <button type="button" class="text-button" id="subtitle-retry-inventory">Retry</button><small>${escape(state.mediaInventoryError)}</small></div>`; $("#subtitle-retry-inventory")?.addEventListener("click",loadStudioInventory);return;} const query=( $("#subtitle-media-search")?.value || "").toLowerCase(); const projects=state.mediaInventory.map((p)=>({...p,assets:p.assets.filter((a)=>!query||`${a.display_name} ${a.filename}`.toLowerCase().includes(query))})).filter((p)=>p.assets.length); list.innerHTML=projects.length?projects.map((p)=>`<section class="subtitle-project"><h4>${escape(p.display_name)}<small>${p.assets.length} clip${p.assets.length===1?"":"s"}</small></h4>${p.assets.map((a)=>`<button type="button" class="subtitle-asset${a.asset_id===state.selectedAssetId?" selected":""}" data-subtitle-asset="${escape(a.asset_id)}" data-subtitle-project="${escape(p.project_id)}"><span class="subtitle-thumb">${a.thumbnail_url?`<img src="${escape(a.thumbnail_url)}" alt="">`:"▣"}</span><span><strong>${escape(a.display_name)}</strong><small>${escape(a.asset_kind)} · ${formatTime(a.duration)}</small></span></button>`).join("")}</section>`).join(""): '<div class="studio-empty">No available media found.</div>'; $$('[data-subtitle-asset]').forEach((b)=>b.addEventListener("click",()=>selectSubtitleAsset(b.dataset.subtitleProject,b.dataset.subtitleAsset))); $("#subtitle-media-search")?.addEventListener("input",renderSubtitleInventory); }
   function selectSubtitleAsset(projectId, assetId) { state.selectedProjectId=projectId; state.selectedAssetId=assetId; state.selectedClipId=assetId; localStorage.setItem("clipping-studio.selected-project",projectId); localStorage.setItem("clipping-studio.selected-asset",assetId); renderSubtitleInventory(); loadSubtitleAsset(projectId,assetId); }
-  async function loadSubtitleAsset(projectId, assetId) { const request=++state.studioRequest, video=$("#subtitle-preview"), status=$("#subtitle-preview-state"); if(video){video.pause();video.removeAttribute("src");video.load();} text("#subtitle-selected-name","Loading selected clip…"); text("#subtitle-caption-status","Loading media details…"); try{const detail=await api(`/api/studios/projects/${encodeURIComponent(projectId)}/assets/${encodeURIComponent(assetId)}`), subtitles=await api(`/api/studios/projects/${encodeURIComponent(projectId)}/assets/${encodeURIComponent(assetId)}/subtitles`); if(request!==state.studioRequest)return; state.previewObserver?.disconnect(); if(state.subtitle?.shortcut) window.removeEventListener("keydown",state.subtitle.shortcut); state.subtitle={asset:detail.asset,revision:subtitles.revision,captions:subtitles.captions,dirty:false,history:{undo:[],redo:[]},selectedIds:[]}; video.src=detail.asset.media_url; video.load(); text("#subtitle-selected-name",`${detail.asset.display_name} · ${formatTime(detail.asset.duration)}`); text("#subtitle-caption-status",detail.asset.caption_burn_in==="burned"?"Warning: this asset already contains burned-in captions; duplicate overlays may be visible.":detail.subtitle?.caption_url?"Existing subtitle sidecar available.":"No subtitle sidecar is available."); status?.classList.add("hidden"); renderSubtitleSegments();}catch(error){if(request!==state.studioRequest)return; text("#subtitle-preview-state",`Media unavailable: ${error.message}`); text("#subtitle-caption-status","Unable to inspect subtitle metadata.");}}
+  async function loadSubtitleAsset(projectId, assetId) { const request=++state.studioRequest, video=$("#subtitle-preview"), status=$("#subtitle-preview-state"); if(video){video.pause();video.removeAttribute("src");video.load();} const renderButton=$("#subtitle-render"); if(renderButton)renderButton.disabled=true; $("#subtitle-render-preview")?.setAttribute("hidden",""); text("#subtitle-selected-name","Loading selected clip…"); text("#subtitle-caption-status","Loading media details…"); try{const detail=await api(`/api/studios/projects/${encodeURIComponent(projectId)}/assets/${encodeURIComponent(assetId)}`), subtitles=await api(`/api/studios/projects/${encodeURIComponent(projectId)}/assets/${encodeURIComponent(assetId)}/subtitles`); if(request!==state.studioRequest)return; state.previewObserver?.disconnect(); if(state.subtitle?.shortcut) window.removeEventListener("keydown",state.subtitle.shortcut); state.subtitle={asset:detail.asset,revision:subtitles.revision,captions:subtitles.captions,dirty:false,history:{undo:[],redo:[]},selectedIds:[]}; video.src=detail.asset.media_url; video.load(); if(renderButton)renderButton.disabled=false; text("#subtitle-selected-name",`${detail.asset.display_name} · ${formatTime(detail.asset.duration)}`); text("#subtitle-caption-status",detail.asset.caption_burn_in==="burned"?"Warning: this asset already contains burned-in captions; duplicate overlays may be visible.":detail.subtitle?.caption_url?"Existing subtitle sidecar available.":"No subtitle sidecar is available."); status?.classList.add("hidden"); renderSubtitleSegments();}catch(error){if(request!==state.studioRequest)return; text("#subtitle-preview-state",`Media unavailable: ${error.message}`); text("#subtitle-caption-status","Unable to inspect subtitle metadata.");}}
   function renderSubtitleSegments(){const node=$("#subtitle-segments"),segments=state.subtitle?.captions?.segments||[]; if(!node)return; node.innerHTML=segments.length?segments.map((s)=>`<article class="subtitle-segment-card" data-segment-id="${escape(s.id)}"><div class="subtitle-segment-times"><input class="text-input segment-start" type="number" min="0" step=".01" value="${s.start}" aria-label="Start time"><input class="text-input segment-end" type="number" min="0" step=".01" value="${s.end}" aria-label="End time"><button class="text-button segment-seek" type="button">Seek</button><button class="text-button danger segment-delete" type="button">Delete</button></div><textarea class="text-input segment-text" rows="2" aria-label="Subtitle text">${escape(s.text)}</textarea></article>`).join(""):'<p class="helper">No subtitle segments yet. Add one manually or generate automatic subtitles.</p>'; node.querySelectorAll(".subtitle-segment-card").forEach((card)=>{const id=card.dataset.segmentId,segment=segments.find((item)=>item.id===id);card.querySelector(".segment-seek").addEventListener("click",()=>{$("#subtitle-preview").currentTime=Number(segment.start)||0;});card.querySelector(".segment-delete").addEventListener("click",()=>{state.subtitle.captions.segments=segments.filter((item)=>item.id!==id);state.subtitle.dirty=true;renderSubtitleSegments();updateSubtitleOverlay();});[".segment-start",".segment-end",".segment-text"].forEach((selector)=>card.querySelector(selector).addEventListener("input",()=>{segment.start=Number(card.querySelector(".segment-start").value);segment.end=Number(card.querySelector(".segment-end").value);segment.text=card.querySelector(".segment-text").value;state.subtitle.dirty=true;updateSubtitleOverlay();text("#subtitle-save-status","Unsaved changes");}));});}
   function updateSubtitleOverlay(){const video=$("#subtitle-preview"),overlay=$("#subtitle-overlay"),segments=state.subtitle?.captions?.segments||[];if(!video||!overlay)return;const active=segments.find((s)=>video.currentTime>=Number(s.start)&&video.currentTime<=Number(s.end)&&String(s.text||"").trim());const selected=state.subtitle?.selectedId?segments.find((s)=>s.id===state.subtitle.selectedId):null;const caption=active||(!active&&selected&&state.subtitle.previewSelected?selected:null);const style=state.subtitle?.captions?.style||{};overlay.textContent=caption?caption.text:"";overlay.style.fontFamily=style.font_name||"Arial";overlay.style.fontSize=`${Math.max(8,Number(style.font_size||42)/3)}px`;overlay.style.color=style.primary_color||"#FFFFFF";overlay.style.fontWeight=style.bold===false?"400":"700";overlay.style.fontStyle=style.italic?"italic":"normal";overlay.style.textShadow=`0 0 ${Number(style.outline||0)*2}px ${style.outline_color||"#000000"}`;overlay.style.bottom=`${Number(style.margin_v||70)/6}%`;}
   function wireSubtitlePreview(){const video=$("#subtitle-preview"),play=$("#subtitle-play"),replay=$("#subtitle-replay"),seek=$("#subtitle-seek");if(!video||video.dataset.wired)return;video.dataset.wired="1";play.addEventListener("click",()=>video.paused?video.play():video.pause());replay.addEventListener("click",()=>{video.currentTime=0;video.play();});video.addEventListener("play",()=>text("#subtitle-play","Pause"));video.addEventListener("pause",()=>text("#subtitle-play","Play"));video.addEventListener("timeupdate",()=>{text("#subtitle-time",`${formatTime(video.currentTime)} / ${formatTime(video.duration)}`);if(video.duration)seek.value=video.currentTime/video.duration;updateSubtitleOverlay();});video.addEventListener("loadedmetadata",()=>{seek.max=video.duration||1;text("#subtitle-time",`00:00 / ${formatTime(video.duration)}`);});video.addEventListener("error",()=>text("#subtitle-preview-state","The selected media could not be loaded."));seek.addEventListener("input",()=>{if(video.duration)video.currentTime=Number(seek.value)*video.duration;updateSubtitleOverlay();});$("#subtitle-add")?.addEventListener("click",addManualSubtitle);$("#subtitle-save")?.addEventListener("click",saveSubtitleState);$("#subtitle-clear")?.addEventListener("click",()=>{if(state.subtitle){state.subtitle.captions.segments=[];state.subtitle.dirty=true;renderSubtitleSegments();updateSubtitleOverlay();}});$("#subtitle-generate")?.addEventListener("click",startSubtitleGeneration);}
@@ -508,24 +508,59 @@ window.AudioStudioTimeline = window.AudioStudioTimeline || { clamp(value,min,max
     renderSubtitleTimeline();
   }
 
-  function repairedSaveSubtitleState() {
-    if (!state.subtitle?.dirty) return;
+  async function repairedSaveSubtitleState() {
+    if (!state.subtitle?.dirty) return true;
     const identity = { project: state.selectedProjectId, asset: state.selectedAssetId, revision: state.subtitle.revision, request: `${Date.now()}-${Math.random()}` };
     const button = $("#subtitle-save");
     if (button) button.disabled = true;
     text("#subtitle-save-status", "Saving…");
     const payload = JSON.parse(JSON.stringify({ revision: identity.revision, segments: state.subtitle.captions.segments, style: state.subtitle.captions.style || {}, coordinate_space: "asset-relative" }));
-    api(`/api/studios/projects/${encodeURIComponent(identity.project)}/assets/${encodeURIComponent(identity.asset)}/subtitles`, { method:"PATCH", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload) })
-      .then((data) => {
-        if (state.selectedProjectId !== identity.project || state.selectedAssetId !== identity.asset || state.subtitle?.revision !== identity.revision) return;
-        state.subtitle.revision = data.revision;
-        state.subtitle.captions = data.captions;
-        state.subtitle.dirty = false;
-        text("#subtitle-save-status", "Saved");
-        repairedRenderSegments();
-      })
-      .catch((error) => text("#subtitle-save-status", `Save failed: ${error.message}`))
-      .finally(() => { if (button) button.disabled = false; });
+    try {
+      const data = await api(`/api/studios/projects/${encodeURIComponent(identity.project)}/assets/${encodeURIComponent(identity.asset)}/subtitles`, { method:"PATCH", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload) });
+      if (state.selectedProjectId !== identity.project || state.selectedAssetId !== identity.asset || state.subtitle?.revision !== identity.revision) return false;
+      state.subtitle.revision = data.revision;
+      state.subtitle.captions = data.captions;
+      state.subtitle.dirty = false;
+      text("#subtitle-save-status", "Saved");
+      repairedRenderSegments();
+      return true;
+    } catch (error) {
+      text("#subtitle-save-status", `Save failed: ${error.message}`);
+      return false;
+    } finally { if (button) button.disabled = false; }
+  }
+
+  async function renderSubtitleVideo() {
+    if (!state.subtitle || !state.selectedProjectId || !state.selectedAssetId) return;
+    const button = $("#subtitle-render");
+    if (button?.disabled) return;
+    if (state.subtitle.dirty && !(await repairedSaveSubtitleState())) return;
+    const identity = {project: state.selectedProjectId, asset: state.selectedAssetId};
+    if (button) button.disabled = true;
+    text("#subtitle-render-status", "Rendering subtitles…");
+    text("#subtitle-save-status", "Rendering…");
+    try {
+      const asset = state.subtitle.asset;
+      const result = await api(`/api/jobs/${encodeURIComponent(identity.project)}/captions`, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({filename:asset.filename, media_url:asset.media_url, captions:state.subtitle.captions.segments, style:state.subtitle.captions.style || {}, format:"both", burn:true})});
+      if (state.selectedProjectId !== identity.project || state.selectedAssetId !== identity.asset) return;
+      const mediaUrl = result.display_media_url || result.burned_url;
+      const filename = mediaUrl ? decodeURIComponent(mediaUrl.split("/").pop()) : "captioned video";
+      text("#subtitle-render-status", `Render completed successfully · ${filename}`);
+      const preview = $("#subtitle-render-preview");
+      if (preview) { preview.hidden = false; preview.textContent = "Preview Rendered Video"; preview.href = mediaUrl; preview.onclick = (event) => { event.preventDefault(); const video=$("#subtitle-preview"); if(video){ video.pause(); video.src = mediaUrl; video.load(); } }; }
+      await loadStudioInventory();
+      text("#subtitle-save-status", "Saved and rendered");
+    } catch (error) {
+      text("#subtitle-render-status", `Render failed: ${error.message}`);
+      text("#subtitle-save-status", "Render failed");
+    } finally { if (button) button.disabled = false; }
+  }
+
+  function openSubtitleOutputFolder() {
+    if (!state.selectedProjectId) return text("#subtitle-render-status", "Select a clip before opening its output folder.");
+    api(`/api/projects/${encodeURIComponent(state.selectedProjectId)}/open-folder`, {method:"POST"})
+      .then(() => text("#subtitle-render-status", "Output folder opened."))
+      .catch((error) => text("#subtitle-render-status", `Unable to open output folder: ${error.message}`));
   }
 
   function timelineSegments() { return state.subtitle?.captions?.segments || []; }
@@ -631,6 +666,11 @@ window.AudioStudioTimeline = window.AudioStudioTimeline || { clamp(value,min,max
     body.setAttribute("aria-label", "Subtitle inspector controls");
     footer.className = "subtitle-inspector-footer";
     footer.append($("#subtitle-save-status"), $("#subtitle-save"));
+    const render = document.createElement("button"); render.id="subtitle-render"; render.type="button"; render.className="primary-button compact"; render.textContent="Render Subtitles"; render.disabled=true; render.addEventListener("click", renderSubtitleVideo);
+    const folder = document.createElement("button"); folder.id="subtitle-open-folder"; folder.type="button"; folder.className="inspector-secondary"; folder.textContent="Open Output Folder"; folder.addEventListener("click", openSubtitleOutputFolder);
+    const renderStatus = document.createElement("span"); renderStatus.id="subtitle-render-status"; renderStatus.className="subtitle-render-status"; renderStatus.textContent="No rendered subtitle version yet";
+    const preview = document.createElement("a"); preview.id="subtitle-render-preview"; preview.className="text-button"; preview.target="_blank"; preview.rel="noopener"; preview.hidden=true; preview.textContent="Preview Rendered Video";
+    footer.append(renderStatus, render, preview, folder);
     const tabs = panel.querySelector(".subtitle-inspector-tabs");
     [...panel.children].filter(node => node !== tabs).forEach(node => body.append(node));
     const captions = document.createElement("section");
@@ -780,13 +820,12 @@ window.AudioStudioTimeline = window.AudioStudioTimeline || { clamp(value,min,max
     if (!actions || $("#subtitle-import-file")) return;
     const input=document.createElement("input"); input.type="file"; input.accept=".srt,.vtt,text/plain"; input.id="subtitle-import-file"; input.hidden=true; actions.append(input);
     const button=(id,label,cls="inspector-secondary")=>{const b=document.createElement("button");b.type="button";b.id=id;b.className=cls;b.textContent=label;actions.append(b);return b;};
-    const importButton=button("subtitle-import","Import SRT/VTT"), srt=button("subtitle-export-srt","Export SRT"), vtt=button("subtitle-export-vtt","Export VTT"), ass=button("subtitle-export-ass","Export ASS"), render=button("subtitle-render-video","Render captioned video","primary-button compact");
+    const importButton=button("subtitle-import","Import SRT/VTT"), srt=button("subtitle-export-srt","Export SRT"), vtt=button("subtitle-export-vtt","Export VTT"), ass=button("subtitle-export-ass","Export ASS");
     importButton.onclick=()=>input.click();
     input.onchange=async()=>{const file=input.files?.[0];if(!file||!state.subtitle)return;try{const form=new FormData();form.append("file",file);const result=await api(`/api/studios/projects/${encodeURIComponent(state.selectedProjectId)}/assets/${encodeURIComponent(state.selectedAssetId)}/subtitles/import`,{method:"POST",body:form});if(result.requires_confirmation&&!window.confirm("Replace the existing subtitle draft?")){input.value="";return;}state.subtitle.history?.undo?.push(JSON.parse(JSON.stringify(state.subtitle.captions.segments||[])));state.subtitle.history&&(state.subtitle.history.redo=[]);state.subtitle.captions.segments=result.segments;state.subtitle.dirty=true;renderSubtitleSegments();repairedRenderTimeline();text("#subtitle-caption-status",`Imported ${result.count} subtitle segments. Save changes to persist them.`);}catch(e){text("#subtitle-caption-status",`Import failed: ${e.message}`);}finally{input.value="";}};
     const stamp=(seconds,comma)=>{const ms=Math.max(0,Math.round(Number(seconds)*1000)),h=Math.floor(ms/3600000),m=Math.floor(ms%3600000/60000),s=Math.floor(ms%60000/1000),u=ms%1000;return `${String(h).padStart(2,"0")}:${String(m).padStart(2,"0")}:${String(s).padStart(2,"0")}${comma?",":"."}${String(u).padStart(3,"0")}`;};
     const download=(format)=>{const segs=state.subtitle?.captions?.segments||[];if(!segs.length){text("#subtitle-caption-status","Add or generate subtitles before exporting.");return;}let body="";if(format==="srt")body=segs.map((s,i)=>`${i+1}\n${stamp(s.start,true)} --> ${stamp(s.end,true)}\n${s.text}\n`).join("\n");else if(format==="vtt")body="WEBVTT\n\n"+segs.map(s=>`${stamp(s.start,false)} --> ${stamp(s.end,false)}\n${s.text}\n`).join("\n");else body="[Script Info]\nScriptType: v4.00+\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"+segs.map(s=>`Dialogue: 0,${stamp(s.start,false)},${stamp(s.end,false)},Default,,0,0,0,,${String(s.text).replace(/\n/g,"\\N")}`).join("\n");const url=URL.createObjectURL(new Blob([body],{type:"text/plain;charset=utf-8"}));const a=document.createElement("a");a.href=url;a.download=`${(state.subtitle.asset.display_name||"subtitles").replace(/[^a-z0-9_-]+/gi,"_")}.${format}`;a.click();URL.revokeObjectURL(url);text("#subtitle-caption-status",`${format.toUpperCase()} export downloaded from the current draft.`);};
     srt.onclick=()=>download("srt");vtt.onclick=()=>download("vtt");ass.onclick=()=>download("ass");
-    render.onclick=async()=>{if(!state.subtitle||!state.subtitle.captions.segments.length){text("#subtitle-caption-status","Add or generate subtitles before rendering.");return;}if(state.subtitle.asset.caption_burn_in==="burned"&&!window.confirm("This asset already has burned captions. Continue and create another rendition?"))return;render.disabled=true;text("#subtitle-caption-status","Rendering captioned video…");try{const result=await api(`/api/jobs/${encodeURIComponent(state.subtitle.asset.job_id)}/captions`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({filename:state.subtitle.asset.filename,media_url:state.subtitle.asset.media_url,format:"both",burn:true,captions:state.subtitle.captions.segments,style:state.subtitle.captions.style||{}})});text("#subtitle-caption-status",result.burned_url?"Captioned video completed. Refresh Media Library to discover it.":"Caption sidecars completed; no video was returned.");}catch(e){text("#subtitle-caption-status",`Caption render failed: ${e.message}`);}finally{render.disabled=false;}};
   }
   function enhanceTrimStudio() {
     const trimPanel=$("#view-trim-studio .subtitle-workspace-panel");
