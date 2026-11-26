@@ -93,7 +93,10 @@ def validate_manifest(manifest, input_path, input_duration, output_dir=None):
         layout = entry.get("layout")
         if layout is not None and not isinstance(layout, dict):
             raise ClipError(f"Manifest entry {index}: layout must be an object when provided")
-        validated.append({"start": start, "duration": duration, "filename": filename, "title": title, "framing": framing, "layout": layout})
+        framing_mode = str(entry.get("framing_mode") or ((framing or {}).get("framing_mode") if isinstance(framing, dict) else "") or "full_content")
+        if framing_mode not in {"auto_smart", "smart", "full_content", "blur_background", "solid_background", "center"}:
+            raise ClipError(f"Manifest entry {index}: unsupported framing mode")
+        validated.append({"start": start, "duration": duration, "filename": filename, "title": title, "framing": framing, "framing_mode": framing_mode, "layout": layout})
     return validated
 
 
@@ -118,6 +121,7 @@ def run_batch(input_path, manifest_path, output_dir):
                     duration=entry["duration"],
                     output=output_path,
                     framing_plan=entry.get("framing"),
+                    framing_mode=entry.get("framing_mode"),
                     layout_plan=entry.get("layout"),
                 )
             )

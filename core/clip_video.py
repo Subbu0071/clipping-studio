@@ -95,17 +95,29 @@ def validate_args(args, input_duration):
 
 
 def create_clip(args):
-    video_filter = center_crop_filter()
+    video_filter = content_fit_filter()
     plan = getattr(args, "framing_plan", None)
+    framing_mode = getattr(args, "framing_mode", None) or (plan or {}).get("framing_mode") or "full_content"
+    filter_graph = None
+    graph_output = "vout"
     layout = getattr(args, "layout_plan", None)
     if layout and layout.get("mode") in {"dual_stacked", "side_by_side"} and not layout.get("fallback"):
         filter_graph = layout_filter(layout)
+        graph_output = "layoutout"
     else:
-        if plan:
+        if framing_mode in {"full_content", "blur_background", "solid_background"}:
+            if framing_mode == "blur_background":
+                filter_graph = content_blur_filter()
+            else:
+                video_filter = content_fit_filter(background="black")
+        elif framing_mode == "center":
+            video_filter = center_crop_filter()
+        elif plan:
             video_filter = smart_crop_filter(plan)
         if layout and layout.get("mode") == "caption_safe":
             video_filter = caption_safe_filter(plan)
-        filter_graph = None
+        if filter_graph is None:
+            filter_graph = None
     command = [
         "ffmpeg",
         "-hide_banner",
@@ -135,7 +147,7 @@ def create_clip(args):
         str(args.output),
     ]
     if filter_graph:
-        command[command.index("-map"):command.index("-map") + 2] = ["-map", "[layoutout]"]
+        command[command.index("-map"):command.index("-map") + 2] = ["-map", f"[{graph_output}]"]
     result = run_command(command)
     if result.returncode != 0:
         detail = result.stderr.strip() or "unknown FFmpeg error"
@@ -144,6 +156,20 @@ def create_clip(args):
 
 def center_crop_filter():
     return "crop=ih*9/16:ih:(iw-ih*9/16)/2:0,scale=1080:1920"
+
+
+def content_fit_filter(background="black"):
+    """Preserve the complete source frame inside a 1080x1920 canvas."""
+    foreground = "scale=1080:1920:force_original_aspect_ratio=decrease"
+    color = background if background.startswith("#") or background in {"black", "white"} else "black"
+    return f"{foreground},pad=1080:1920:(ow-iw)/2:(oh-ih)/2:{color}"
+
+
+def content_blur_filter():
+    """Blur only the background while fitting the complete source foreground."""
+    return ("[0:v]split=2[bg][fg];[bg]scale=1080:1920:force_original_aspect_ratio=increase," 
+            "crop=1080:1920,boxblur=20:2[blur];[fg]scale=1080:1920:force_original_aspect_ratio=decrease," 
+            "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black[fit];[blur][fit]overlay=0:0[vout]")
 
 
 def caption_safe_filter(plan=None):
@@ -187,17 +213,17 @@ def layout_filter(plan):
 def smart_crop_filter(plan):
     """Use FFmpeg's per-frame crop expressions for an analyzed trajectory."""
     try:
-        from smart_reframe import crop_expression, validate_plan
+        from core.smart_reframe import crop_expression, validate_plan
         crop_w = int(plan["crop_width"])
         crop_h = int(plan["crop_height"])
         points = validate_plan(plan)
         if plan.get("mode") != "subject_reframe" or not points:
-            return center_crop_filter()
+            return content_fit_filter()
         x = crop_expression(points, "x")
         y = crop_expression(points, "y")
         return f"crop={crop_w}:{crop_h}:x='{x}':y='{y}',scale=1080:1920"
     except (KeyError, TypeError, ValueError, ClipError):
-        return center_crop_filter()
+        return content_fit_filter()
 
 
 def verify_output(path, requested_duration):

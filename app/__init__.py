@@ -250,9 +250,11 @@ class JobManager:
             )
             if detection.get("transcript"):
                 (job_dir / "transcript.json").write_text(json.dumps(detection["transcript"], indent=2) + "\n", encoding="utf-8")
-            framing_mode = source.get("framing_mode", "center")
+            framing_mode = source.get("framing_mode", "auto_smart")
             layout_mode = source.get("layout_mode", "solo_focus")
-            if framing_mode == "smart":
+            for entry in manifest:
+                entry["framing_mode"] = framing_mode
+            if framing_mode in {"smart", "auto_smart"}:
                 self._update(job_id, stage="Planning visual reframing", progress=48)
                 for entry in manifest:
                     entry["framing"] = analyze_reframe(imported, entry["start"], entry["duration"])
@@ -286,7 +288,7 @@ class JobManager:
                     "thumbnail_url": f"/media/{job_id}/thumbs/{index:02d}.jpg",
                     "caption_available": False,
                     "caption_status": "Captions unavailable",
-                    "framing_mode": (entry.get("framing") or {}).get("mode", "center_crop"),
+                    "framing_mode": entry.get("framing_mode") or (entry.get("framing") or {}).get("mode", "full_content"),
                     "framing_fallback": bool((entry.get("framing") or {}).get("fallback", False)),
                     "framing_reason": (entry.get("framing") or {}).get("reason"),
                     "face_detected": bool((entry.get("framing") or {}).get("face_detected", False)),
@@ -867,9 +869,9 @@ def create_app(test_config=None):
             max_duration = float(request.form.get("max_duration", "8"))
             mode = (request.form.get("mode") or "basic").strip().lower()
             captions_enabled = (request.form.get("captions_enabled") or "").strip().lower() in {"1", "true", "on", "yes"}
-            framing_mode = (request.form.get("framing_mode") or "center").strip().lower()
+            framing_mode = (request.form.get("framing_mode") or "auto_smart").strip().lower()
             layout_mode = validate_layout_mode(request.form.get("layout_mode") or "solo_focus")
-            if max_clips < 1 or min_duration <= 0 or max_duration < min_duration or mode not in {"basic", "smart"} or framing_mode not in {"center", "smart"}:
+            if max_clips < 1 or min_duration <= 0 or max_duration < min_duration or mode not in {"basic", "smart"} or framing_mode not in {"auto_smart", "full_content", "smart", "blur_background", "solid_background", "center"}:
                 raise ValueError
         except (ValueError, ClipError) as exc:
             return jsonify({"error": str(exc) if isinstance(exc, ClipError) else "Invalid clip count or duration controls"}), 400
@@ -1169,7 +1171,7 @@ def create_app(test_config=None):
                 framing = entry.get("framing") or {}
                 layout = entry.get("layout") or {}
                 media_path = f"project/edited/{entry['filename']}" if snapshot.get("project_output_dir") else f"{edited_dir.name}/{entry['filename']}"
-                clips.append({**entry, **metadata_summary(clip_path), "trash_item_id": app.trash_storage._item_id(job_id, entry["filename"]), "media_url": f"/media/{job_id}/{media_path}", "framing_mode": framing.get("mode", "center_crop"), "framing_fallback": bool(framing.get("fallback", False)), "framing_reason": framing.get("reason"), "face_detected": bool(framing.get("face_detected", False)), "tracking_applied": bool(framing.get("tracking_applied", False)), "center_fallback": bool(framing.get("center_fallback", False)), "face_samples": int(framing.get("face_samples", 0)), "face_detections": int(framing.get("face_detections", 0)), "face_track_count": int(framing.get("face_track_count", 0)), "subject_switches": int(framing.get("subject_switches", 0)), "active_speaker_evidence": framing.get("active_speaker_evidence"), "layout_mode": layout.get("mode", "solo_focus"), "layout_requested": layout.get("requested_mode", "solo_focus"), "layout_fallback": bool(layout.get("fallback", False)), "layout_reason": layout.get("reason")})
+                clips.append({**entry, **metadata_summary(clip_path), "trash_item_id": app.trash_storage._item_id(job_id, entry["filename"]), "media_url": f"/media/{job_id}/{media_path}", "framing_mode": entry.get("framing_mode") or framing.get("mode", "full_content"), "framing_fallback": bool(framing.get("fallback", False)), "framing_reason": framing.get("reason"), "face_detected": bool(framing.get("face_detected", False)), "tracking_applied": bool(framing.get("tracking_applied", False)), "center_fallback": bool(framing.get("center_fallback", False)), "face_samples": int(framing.get("face_samples", 0)), "face_detections": int(framing.get("face_detections", 0)), "face_track_count": int(framing.get("face_track_count", 0)), "subject_switches": int(framing.get("subject_switches", 0)), "active_speaker_evidence": framing.get("active_speaker_evidence"), "layout_mode": layout.get("mode", "solo_focus"), "layout_requested": layout.get("requested_mode", "solo_focus"), "layout_fallback": bool(layout.get("fallback", False)), "layout_reason": layout.get("reason")})
             records = list(snapshot.get("export_records") or [])
             records.append({"kind": "boundary-edit", "created_at": utc_now(), "directory": edited_dir.name, "filenames": [entry["filename"] for entry in edited_manifest], "layout_modes": [entry.get("layout_mode", "solo_focus") for entry in edited_manifest]})
             app.job_manager._update(job_id, edited_clips=clips, export_records=records)
