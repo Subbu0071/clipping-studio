@@ -39,6 +39,7 @@ from core.visual_settings import validate_visual_settings
 from services.visual_render import render_visual
 from services.export_render import render_combined
 from services.audio_render import render_audio, render_multitrack, validate_audio_settings
+from services.storytelling_layout import validate_storytelling_settings
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -254,6 +255,8 @@ class JobManager:
             layout_mode = source.get("layout_mode", "solo_focus")
             for entry in manifest:
                 entry["framing_mode"] = framing_mode
+                if framing_mode == "storytelling":
+                    entry["storytelling"] = source.get("storytelling") or {}
             if framing_mode in {"smart", "auto_smart"}:
                 self._update(job_id, stage="Planning visual reframing", progress=48)
                 for entry in manifest:
@@ -351,7 +354,7 @@ class JobManager:
         job["clips"] = clips
         job["project_output_dir"] = str(project_dir.resolve())
         job["project_output_relative"] = str(project_dir.resolve().relative_to(self.app.config["PROJECTS_DIR"].resolve()))
-        manifest = {"schema_version": "project.v1", "project_id": job_id, "job_id": job_id, "project_display_name": job.get("project_display_name"), "project_slug": job.get("project_slug"), "creation_timestamp": job.get("created_at"), "source_reference": {"kind": (job.get("source") or {}).get("kind")}, "source_display_name": (job.get("source") or {}).get("filename"), "project_status": job.get("status"), "generation_settings": {key: (job.get("source") or {}).get(key) for key in ("max_clips", "min_duration", "max_duration", "mode")}, "layout_mode": (job.get("source") or {}).get("layout_mode"), "caption_preferences": {"enabled": bool((job.get("source") or {}).get("captions_enabled"))}, "clips": [{"clip_id": hashlib.sha256(f"clip:{job_id}:{clip.get('filename')}".encode()).hexdigest()[:32], "display_name": clip.get("title") or Path(clip.get("filename", "Short")).stem, "filename": clip.get("filename"), "start": clip.get("start"), "end": round(float(clip.get("start", 0)) + float(clip.get("duration", 0)), 3), "duration": clip.get("duration"), "media_path": f"shorts/{clip.get('filename')}"} for clip in clips], "assets": {"owned": True, "shared_source": False}}
+        manifest = {"schema_version": "project.v1", "project_id": job_id, "job_id": job_id, "project_display_name": job.get("project_display_name"), "project_slug": job.get("project_slug"), "creation_timestamp": job.get("created_at"), "source_reference": {"kind": (job.get("source") or {}).get("kind")}, "source_display_name": (job.get("source") or {}).get("filename"), "project_status": job.get("status"), "generation_settings": {key: (job.get("source") or {}).get(key) for key in ("max_clips", "min_duration", "max_duration", "mode", "framing_mode", "storytelling")}, "layout_mode": (job.get("source") or {}).get("layout_mode"), "caption_preferences": {"enabled": bool((job.get("source") or {}).get("captions_enabled"))}, "clips": [{"clip_id": hashlib.sha256(f"clip:{job_id}:{clip.get('filename')}".encode()).hexdigest()[:32], "display_name": clip.get("title") or Path(clip.get("filename", "Short")).stem, "filename": clip.get("filename"), "start": clip.get("start"), "end": round(float(clip.get("start", 0)) + float(clip.get("duration", 0)), 3), "duration": clip.get("duration"), "media_path": f"shorts/{clip.get('filename')}", "framing_mode": clip.get("framing_mode"), "storytelling": clip.get("storytelling")} for clip in clips], "assets": {"owned": True, "shared_source": False}}
         atomic_json(project_dir / "metadata" / "project.json", manifest)
         self._update(job_id, clips=clips, project_output_dir=str(project_dir.resolve()), project_output_relative=job["project_output_relative"], project_manifest_relative=f"{job['project_output_relative']}/metadata/project.json")
 
@@ -871,7 +874,7 @@ def create_app(test_config=None):
             captions_enabled = (request.form.get("captions_enabled") or "").strip().lower() in {"1", "true", "on", "yes"}
             framing_mode = (request.form.get("framing_mode") or "auto_smart").strip().lower()
             layout_mode = validate_layout_mode(request.form.get("layout_mode") or "solo_focus")
-            if max_clips < 1 or min_duration <= 0 or max_duration < min_duration or mode not in {"basic", "smart"} or framing_mode not in {"auto_smart", "full_content", "smart", "blur_background", "solid_background", "center"}:
+            if max_clips < 1 or min_duration <= 0 or max_duration < min_duration or mode not in {"basic", "smart"} or framing_mode not in {"auto_smart", "full_content", "smart", "blur_background", "solid_background", "center", "storytelling"}:
                 raise ValueError
         except (ValueError, ClipError) as exc:
             return jsonify({"error": str(exc) if isinstance(exc, ClipError) else "Invalid clip count or duration controls"}), 400
@@ -895,7 +898,12 @@ def create_app(test_config=None):
         project_name_value = str(request.form.get("project_name", "")).strip()
         if len(project_name_value) > 120:
             return jsonify({"error": "Project name is too long"}), 400
-        source.update({"max_clips": max_clips, "min_duration": min_duration, "max_duration": max_duration, "mode": mode, "captions_enabled": captions_enabled, "framing_mode": framing_mode, "layout_mode": layout_mode, "project_name": project_name_value})
+        storytelling = {}
+        if request.form.get("storytelling_config"):
+            try: storytelling = json.loads(request.form.get("storytelling_config"))
+            except json.JSONDecodeError: return jsonify({"error": "Invalid storytelling configuration"}), 400
+            if not isinstance(storytelling, dict): return jsonify({"error": "Invalid storytelling configuration"}), 400
+        source.update({"max_clips": max_clips, "min_duration": min_duration, "max_duration": max_duration, "mode": mode, "captions_enabled": captions_enabled, "framing_mode": framing_mode, "layout_mode": layout_mode, "storytelling": storytelling, "project_name": project_name_value})
         try:
             job = app.job_manager.submit(source)
         except Exception:

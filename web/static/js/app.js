@@ -393,6 +393,7 @@ window.AudioStudioTimeline = window.AudioStudioTimeline || { clamp(value,min,max
     else { const url = $("#url-input").value.trim(); if (!url) return showError("Enter an authorized URL."); body.append("url", url); }
     ["max-clips", "min-duration", "max-duration"].forEach((id) => body.append(id.replace(/-/g, "_"), $("#" + id).value));
     body.append("mode", $("#detection-mode").value); body.append("framing_mode", $("#framing-mode")?.value || "center"); body.append("layout_mode", $("#layout-mode")?.value || "solo_focus"); body.append("captions_enabled", $("#captions-enabled").checked ? "1" : "0"); body.append("project_name", $("#project-name")?.value.trim() || "");
+    body.append("storytelling_config", JSON.stringify({preset:$("#storytelling-preset")?.value||"cinematic_dark",background:$("#story-background")?.value||"#090b12",background2:$("#story-background2")?.value||"#161b2b",gradient:"vertical",title:{enabled:$("#story-title-enabled")?.checked!==false,text:$("#story-title-text")?.value||"",size:Number($("#story-title-size")?.value||34)},hook:{enabled:$("#story-hook-enabled")?.checked!==false,text:$("#story-hook-text")?.value||"",size:Number($("#story-hook-size")?.value||58)},branding:{enabled:Boolean($("#story-branding-enabled")?.checked),text:$("#story-branding-text")?.value||"",opacity:Number($("#story-branding-opacity")?.value||.8)}}));
     $("#generate-button").disabled = true; $("#processing-bar")?.classList.remove("hidden"); diag("submit", "sending");
     try { const { job } = await api("/api/jobs", { method:"POST", body }); pollJob(job.id); }
     catch (error) { $("#generate-button").disabled = false; $("#processing-bar")?.classList.add("hidden"); showError(error.message); }
@@ -434,8 +435,19 @@ window.AudioStudioTimeline = window.AudioStudioTimeline || { clamp(value,min,max
     const content = template.content.cloneNode(true);
     const label = content.querySelector("label");
     const note = content.querySelector(".framing-help");
+    const config = content.querySelector("#storytelling-config");
     if (label) grid.append(label);
     if (note) grid.after(note);
+    if (config) note?.after(config);
+    const mode = $("#framing-mode");
+    const refresh = () => config?.classList.toggle("hidden", mode?.value !== "storytelling");
+    mode?.addEventListener("change", refresh);
+    refresh();
+    $("#storytelling-preset")?.addEventListener("change", (event) => {
+      const presets = {cinematic_dark:["#090b12","#161b2b"],midnight_blue:["#07152f","#122d58"],minimal_black:["#000000","#000000"],editorial_light:["#f4f1ea","#ffffff"]};
+      const colors = presets[event.target.value];
+      if (colors) { $("#story-background").value=colors[0]; $("#story-background2").value=colors[1]; }
+    });
   }
 
   function ensureLayoutControl() {

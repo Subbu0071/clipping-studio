@@ -101,7 +101,15 @@ def create_clip(args):
     filter_graph = None
     graph_output = "vout"
     layout = getattr(args, "layout_plan", None)
-    if layout and layout.get("mode") in {"dual_stacked", "side_by_side"} and not layout.get("fallback"):
+    storytelling = getattr(args, "storytelling", None)
+    if framing_mode == "storytelling":
+        from services.storytelling_layout import storytelling_filter, validate_storytelling_settings
+        metadata = probe_media(args.input)
+        source_video = next((item for item in metadata.get("streams", []) if item.get("codec_type") == "video"), None) or {}
+        checked_story = validate_storytelling_settings(storytelling or {}, source_video.get("width"), source_video.get("height"))
+        filter_graph = storytelling_filter(checked_story)
+        graph_output = "storyout"
+    elif layout and layout.get("mode") in {"dual_stacked", "side_by_side"} and not layout.get("fallback"):
         filter_graph = layout_filter(layout)
         graph_output = "layoutout"
     else:
