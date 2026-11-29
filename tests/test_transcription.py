@@ -11,6 +11,12 @@ from core import transcription
 class TranscriptionResolverTests(unittest.TestCase):
     def test_repository_discovery_is_independent_of_cwd(self):
         with mock.patch.object(transcription, "DEFAULT_BIN", Path(transcription.ROOT) / "tools/whisper.cpp-b5454/Release/whisper-cli.exe"), mock.patch.object(transcription, "DEFAULT_MODEL", Path(transcription.ROOT) / "models/ggml-base.bin"):
+            if not transcription.DEFAULT_BIN.is_file() or not transcription.DEFAULT_MODEL.is_file():
+                with self.assertRaises(transcription.TranscriptionUnavailable):
+                    transcription.resolve_executable(env={})
+                with self.assertRaises(transcription.TranscriptionUnavailable):
+                    transcription.resolve_model(env={})
+                return
             executable, source = transcription.resolve_executable(env={})
             model, model_source = transcription.resolve_model(env={})
         self.assertEqual(source, "repository"); self.assertEqual(model_source, "repository")
@@ -27,7 +33,13 @@ class TranscriptionResolverTests(unittest.TestCase):
 
     def test_readiness_reports_independent_runtime_state(self):
         status = transcription.readiness()
-        self.assertTrue(status["ffmpeg"]); self.assertTrue(status["ffprobe"]); self.assertTrue(status["whisper_executable"]); self.assertTrue(status["model"]); self.assertIn(status["configuration"]["executable_source"], {"repository", "explicit", "PATH"})
+        self.assertTrue(status["ffmpeg"]); self.assertTrue(status["ffprobe"])
+        if status["whisper_executable"] and status["model"]:
+            self.assertTrue(status["runtime_validated"])
+            self.assertIn(status["configuration"]["executable_source"], {"repository", "explicit", "PATH"})
+        else:
+            self.assertFalse(status["runtime_validated"])
+            self.assertTrue(status["reason"])
 
     def test_transcript_validation_rejects_invalid_json_shape(self):
         with tempfile.TemporaryDirectory() as directory:

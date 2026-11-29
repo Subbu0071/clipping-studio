@@ -13,6 +13,7 @@ This repository is an initial public development preview. It contains applicatio
 - WebVTT, SRT, and ASS subtitle export with optional FFmpeg burn-in.
 - Local Flask dashboard with isolated jobs, progress, downloads, and project recovery.
 - Centered and face-aware Smart Reframe modes with bounded crop plans and safe fallbacks.
+- Storytelling Layout with source title, custom story hook, optional channel branding, content-preserving composition, solid or gradient backgrounds, presets, and 1080 × 1920 output.
 - Audio, visual, export, and layout foundations exposed through the local studio UI.
 - Automated unit and integration tests using synthetic media or mocks.
 
@@ -41,6 +42,10 @@ $env:WHISPER_CPP_MODEL = 'C:\models\ggml-base.en.bin'
 ```
 
 If Whisper is unavailable, Smart requests fall back to Basic detection.
+
+### Storytelling Layout
+
+Select **Storytelling Layout** in the generator’s framing control to preserve the source scene inside a 1080 × 1920 composition. The current workflow supports a source title, custom hook text, optional channel branding, four presets, custom solid/gradient background colors, and vertical or horizontal gradient configuration. It does not automatically generate hooks or claim copyright clearance. Review the rendered result before publishing.
 
 ## Run
 
