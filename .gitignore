@@ -6,6 +6,14 @@ tools/
 logs/
 backups/
 .web_staging/
+.tmp/
+tmp/
+trash/
+storage/*.db
+storage/*.sqlite*
+*.session
+*.pid
+*.bak
 
 # Personal reusable audio assets and license records.
 # Keep the directory structure, but never commit user audio or license documents.
@@ -32,10 +40,16 @@ __pycache__/
 # Local configuration and operating-system files.
 .env
 .env.*
+!.env.example
 *.log
+*.pem
+*.key
+*.p12
+*.pfx
 Thumbs.db
 Desktop.ini
 
 # Editor files.
 .vscode/
 .idea/
+.history/
