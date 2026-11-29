@@ -109,7 +109,8 @@ def storytelling_filter(settings):
     font_option = f":fontfile='{_escape_drawtext(fontfile)}'" if fontfile else ""
     if s["background"] != s["background2"]:
         direction = "x0=0:y0=0:x1=0:y1=1920" if s["gradient"] == "vertical" else "x0=0:y0=0:x1=1080:y1=0"
-        bg = f"color=c={s['background']}:s={WIDTH}x{HEIGHT}:r=30[base];color=c={s['background2']}:s={WIDTH}x{HEIGHT}:r=30[base2];[base][base2]blend=all_mode=overlay:all_opacity=0.45[gradient]"
+        axis = "Y/H" if s["gradient"] == "vertical" else "X/W"
+        bg = f"color=c={s['background']}:s={WIDTH}x{HEIGHT}:r=30[base];color=c={s['background2']}:s={WIDTH}x{HEIGHT}:r=30[base2];[base][base2]blend=all_expr='A*(1-{axis})+B*{axis}'[gradient]"
         base = "gradient"
     else:
         base = "base"
